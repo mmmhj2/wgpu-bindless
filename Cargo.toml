@@ -19,3 +19,9 @@ thiserror = "2.0.20"
 wgpu = "29.0.1"
 winit = "0.30.13"
 zip = { version = "9", default-features = false }
+
+# Test building time are intolerable on HDD. Stripping debug symbols may help.
+[profile.test]
+debug=1
+[profile.test.package."*"]
+debug=1
