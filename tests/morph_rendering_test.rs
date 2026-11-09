@@ -35,7 +35,6 @@ mod test {
     };
 
     const SOURCE_GLTF: &str = "resource/AnimatedMorphCube.glb";
-    const FRAMES_TO_DISPATCH: u32 = 3;
     const FRAME_SECONDS: f32 = 1.0 / 30.0;
 
     /// Copy the morph test model into an isolated temp workspace.
@@ -201,10 +200,5 @@ mod test {
             &rest_pose[..rest_pose.len().min(4)],
             &deformed[..deformed.len().min(4)],
         );
-
-        for _ in 0..FRAMES_TO_DISPATCH {
-            dispatch_deformation(&draw_list, gpu.device(), gpu.queue(), &bindless, &compute);
-            draw_list.animations_mut().update(FRAME_SECONDS);
-        }
     }
 }

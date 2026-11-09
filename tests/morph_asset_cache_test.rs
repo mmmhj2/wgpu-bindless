@@ -173,7 +173,10 @@ mod test {
             uploaded.base_weights.is_some(),
             "non-zero base weights must allocate the one-row texture"
         );
-        assert_eq!(uploaded.layout.size(), 196, "49 u32 words");
+        // Layout table: 1 channel count + 8 attribute masks + 8 * 5 offsets,
+        // mirroring `MorphLayout` in `gpu_vertex_morph.wgsl`.
+        let layout_words = 1 + 8 + 8 * 5;
+        assert_eq!(uploaded.layout.size(), layout_words * 4, "the layout must match the WGSL struct");
     }
 
     #[test]

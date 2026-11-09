@@ -1,10 +1,9 @@
 #[cfg(test)]
 mod test {
-    use std::path::{Path, PathBuf};
     use std::sync::{Mutex, MutexGuard};
     use rust_renderer::asset::{
         asset_loader::AssetLoader,
-        asset_types::{Asset, scene_asset::SceneAsset, texture_asset::{TexelData, TextureAsset, TextureDimension, TextureFormat}},
+        asset_types::{Asset, scene_asset::SceneAsset, static_mesh_asset::StaticMeshAsset, texture_asset::{TexelData, TextureAsset, TextureDimension, TextureFormat}},
         importer::{gltf_importer::GltfImporter, image_file_importer::{ColorSpace, ImageArrayImporter, ImageFileImporter}}
     };
 
@@ -14,26 +13,6 @@ mod test {
         RESOURCE_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    #[test]
-    fn import_gltf_test() {
-        let _guard = resource_lock();
-
-        let test_filename: PathBuf;
-        {
-            let mut loader = AssetLoader::new();
-            loader.import(GltfImporter::new("resource/test_two_cubes.glb")).expect("import should succeed");
-            let scene_name = GltfImporter::scene_subasset_name(Path::new("resource/test_two_cubes.glb"), 0)
-                .expect("scene name should resolve");
-            test_filename = loader.get::<SceneAsset>(&scene_name)
-                .expect("scene asset should be present")
-                .path()
-                .expect("asset path should present")
-                .to_path_buf();
-        }
-
-        Asset::load_from_disk(&test_filename).unwrap();
     }
 
     #[test]
@@ -71,33 +50,61 @@ mod test {
             (translated.local_matrix[3][1] - 3.1607275).abs() < 1e-5,
             "cube_textured should keep its local Y translation."
         );
+
+        // Every imported primitive must keep its vertex streams and indices in
+        // step, independent of the fixture's exact vertex count.
+        let mut primitives = 0;
+        for mesh in loader.iter::<StaticMeshAsset>() {
+            primitives += 1;
+            assert_eq!(
+                mesh.vp.len(),
+                mesh.va.len(),
+                "every position needs a matching attribute"
+            );
+            assert!(mesh.vertex_draw_count > 0, "an imported primitive must be drawable");
+            if let Some(indices) = mesh.vi.as_ref() {
+                assert_eq!(indices.len() % 3, 0, "indices must form whole triangles");
+                assert!(
+                    indices.iter().all(|index| (*index as usize) < mesh.vp.len()),
+                    "indices must stay inside the vertex buffer"
+                );
+            }
+        }
+        assert_eq!(primitives, 2, "each cube node references one imported primitive");
     }
 
     #[test]
     fn import_single_image_test() {
         let _guard = resource_lock();
 
-        let test_filename: PathBuf;
-        {
+        let texture = {
             let mut loader = AssetLoader::new();
             loader.import(ImageFileImporter::new("resource/skybox/back.jpg", ColorSpace::Srgb)).expect("import should succeed");
-            test_filename = loader.iter::<TextureAsset>()
+            let texture = loader.iter::<TextureAsset>()
                 .next()
-                .expect("some texture should be imported")
-                .path()
-                .expect("asset path should present")
-                .to_path_buf();
-        }
+                .expect("some texture should be imported");
+            assert_eq!(texture.format, TextureFormat::Rgba8Srgb, "sRGB JPEGs import as RGBA8 sRGB");
+            assert!(matches!(texture.dimension, TextureDimension::D2));
+            assert_eq!(texture.depth_or_array_slice, None, "a single image is not an array slice");
+            let (width, height) = (texture.width.get(), texture.height.expect("a 2D texture needs a height").get());
+            let texels = match &texture.texels {
+                TexelData::Plain(texels) => texels,
+                TexelData::Mipmapped(_) => panic!("the image importer writes plain texel data"),
+            };
+            assert_eq!(texels.len(), (width * height * 4) as usize, "RGBA8 texels for every pixel");
 
-        Asset::load_from_disk(&test_filename).unwrap();
+            texture.path().expect("asset path should present").to_path_buf()
+        };
+
+        Asset::load_from_disk(&texture).unwrap();
     }
 
     #[test]
     fn import_image_array_test() {
         let _guard = resource_lock();
 
-        let test_filename: PathBuf;
-        {
+        let slices = 6;
+        let texture = {
             let mut loader = AssetLoader::new();
             loader.import(ImageArrayImporter::new(
                 Some(String::from("skybox")),
@@ -111,15 +118,29 @@ mod test {
                 ],
                 ColorSpace::Srgb
             )).expect("import should succeed");
-            test_filename = loader.iter::<TextureAsset>()
+            let texture = loader.iter::<TextureAsset>()
                 .next()
-                .expect("some texture should be imported")
-                .path()
-                .expect("asset path should present")
-                .to_path_buf();
-        }
+                .expect("some texture should be imported");
+            assert_eq!(
+                texture.depth_or_array_slice.map(|slices| slices.get()),
+                Some(slices),
+                "one slice per cube face"
+            );
+            let (width, height) = (texture.width.get(), texture.height.expect("a 2D texture needs a height").get());
+            let texels = match &texture.texels {
+                TexelData::Plain(texels) => texels,
+                TexelData::Mipmapped(_) => panic!("the image importer writes plain texel data"),
+            };
+            assert_eq!(
+                texels.len(),
+                (width * height * 4 * slices) as usize,
+                "every slice carries RGBA8 texels"
+            );
 
-        Asset::load_from_disk(&test_filename).unwrap();
+            texture.path().expect("asset path should present").to_path_buf()
+        };
+
+        Asset::load_from_disk(&texture).unwrap();
     }
 
     #[test]

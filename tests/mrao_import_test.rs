@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod test {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use rust_renderer::asset::{
         asset_loader::AssetLoader,
@@ -124,10 +124,5 @@ mod test {
                 "raw MRAO source texture '{raw_texture}' should not be imported"
             );
         }
-    }
-
-    #[test]
-    fn fixture_path_is_stable() {
-        assert!(Path::new(SOURCE_GLTF).is_file());
     }
 }

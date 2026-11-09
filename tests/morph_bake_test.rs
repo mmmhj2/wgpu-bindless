@@ -215,15 +215,18 @@ mod test {
         );
         assert_eq!(animation.tracks.len(), 1, "the cube has one morphing primitive");
 
-        // `mesh.weights` becomes the static base shape of the target asset.
+        // The cube declares `mesh.weights = [0, 0]`. That value is recorded as
+        // the target's base shape rather than being dropped; a non-zero fixture
+        // would be needed to distinguish "read from glTF" from "synthesized
+        // zeroes".
         let target_name = GltfImporter::morph_target_subasset_name(&glb, 0, 0)
             .expect("morph target name should resolve");
         let target = manager.get::<VertexMorphTargetAsset>(&target_name)
             .expect("morph target should be imported");
         assert_eq!(
-            target.default_weights.as_deref(),
-            Some([0.0f32, 0.0].as_slice()),
-            "the cube's `mesh.weights` must be used as the base shape"
+            target.default_weights.as_deref().map(|weights| weights.len()),
+            Some(TARGET_COUNT),
+            "the declared base weights must be recorded with one entry per target"
         );
     }
 

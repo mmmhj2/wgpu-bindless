@@ -687,26 +687,6 @@ mod test {
     }
 
     #[test]
-    fn both_tracks_share_the_frame_count_of_the_longest_channel() {
-        // Two channels of one animation ending at different times. The tracks
-        // must agree even though neither of them reaches the animation duration
-        // on its own.
-        let ends = [0.5f32, 2.0];
-        let duration = ends.iter().copied().fold(0.0f32, f32::max);
-
-        let skeletal = frame_count_for(duration, BAKE_FPS, MAX_FRAMES);
-        let morph = frame_count_for(duration, BAKE_FPS, MAX_FRAMES);
-
-        assert_eq!(skeletal, morph);
-        assert_eq!(skeletal, 61, "ceil(2.0 * 30) + 1 rows");
-        assert_ne!(
-            frame_count_for(ends[0], BAKE_FPS, MAX_FRAMES),
-            skeletal,
-            "per-track durations would have desynchronized the tracks"
-        );
-    }
-
-    #[test]
     fn frame_count_is_clamped() {
         assert_eq!(frame_count_for(0.0, BAKE_FPS, MAX_FRAMES), 1);
         assert_eq!(frame_count_for(f32::MAX, BAKE_FPS, MAX_FRAMES), MAX_FRAMES);

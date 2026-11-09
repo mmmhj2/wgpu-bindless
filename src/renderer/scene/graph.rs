@@ -363,6 +363,9 @@ mod test {
         };
         let graph = SceneGraph::from_asset(&asset);
 
+        // Expected world matrices, written out instead of re-derived from
+        // `mesh_instances`, so a wrong extraction order cannot hide behind the
+        // same order in both views.
         let plans = graph.plan_mesh_batches();
         assert_eq!(
             plans
@@ -371,14 +374,11 @@ mod test {
                 .collect::<Vec<_>>(),
             vec!["mesh.a", "mesh.b"]
         );
-
-        for plan in &plans {
-            let expected: Vec<_> = graph
-                .mesh_instances()
-                .filter(|instance| instance.mesh_subasset_name == plan.mesh_subasset_name)
-                .map(|instance| instance.world_matrix)
-                .collect();
-            assert_eq!(plan.world_matrices, expected);
-        }
+        assert_eq!(plans[0].world_matrices.len(), 3);
+        assert_translation(&plans[0].world_matrices[0], [1.0, 0.0, 0.0]);
+        assert_translation(&plans[0].world_matrices[1], [1.0, 2.0, 0.0]);
+        assert_translation(&plans[0].world_matrices[2], [4.0, 0.0, 0.0]);
+        assert_eq!(plans[1].world_matrices.len(), 1);
+        assert_translation(&plans[1].world_matrices[0], [0.0, 0.0, 3.0]);
     }
 }

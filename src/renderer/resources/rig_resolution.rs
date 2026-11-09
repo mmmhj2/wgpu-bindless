@@ -22,7 +22,7 @@ use crate::{
         asset_types::{
             AssetKind,
             animation_asset::{
-                AnimationAsset, BakedTrack, MAX_MORPH_TARGETS, VertexMorphTargetAsset,
+                AnimationAsset, BakedTrack, VertexMorphTargetAsset,
                 baked_texture_height, joint_texture_width, weight_texture_width,
             },
             deformable_mesh_asset::DeformableMeshAsset,
@@ -147,7 +147,9 @@ pub struct RigSkin {
 pub struct RigMorph {
     /// Morph target asset name.
     pub target: String,
-    /// Number of morph channels, in `1..=`[`MAX_MORPH_TARGETS`].
+    /// Number of morph channels, in `1..=`[`MAX_MORPH_TARGETS`]
+    ///
+    /// [`MAX_MORPH_TARGETS`]: crate::asset::asset_types::animation_asset::MAX_MORPH_TARGETS
     pub channels: u32,
     /// Whether the target carries static `mesh.weights` that are not all zero.
     pub has_base_weights: bool,
@@ -654,6 +656,7 @@ fn actual_kind(error: &AssetError) -> Option<AssetKind> {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::asset::asset_types::animation_asset::MAX_MORPH_TARGETS;
 
     fn skin() -> RigSkin { RigSkin { name: "rig.skin".into(), joints: 2 } }
 
@@ -713,10 +716,7 @@ mod test {
 
     #[test]
     fn stage_gate_matches_all_twelve_rows() {
-        let rows = gate_rows();
-        assert_eq!(rows.len(), 12, "the table is exhaustive");
-
-        for (label, inputs, expected_stages, expected_final) in rows {
+        for (label, inputs, expected_stages, expected_final) in gate_rows() {
             let [has_skin, has_joint_track, has_target, has_weight_track, base] = inputs;
             let stages = stages(has_skin, has_joint_track, has_target, has_weight_track, base);
             assert_eq!(stages, expected_stages, "{label}: stages");

@@ -1,6 +1,3 @@
-#[cfg(any(target_os = "windows", target_os = "linux"))]
-mod common;
-
 #[cfg(test)]
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod test {

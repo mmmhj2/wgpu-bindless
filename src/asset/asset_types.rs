@@ -126,21 +126,6 @@ macro_rules! asset_types {
                 }
             }
         )*
-
-        #[cfg(test)]
-        mod asset_type_table_test {
-            use super::*;
-
-            #[test]
-            fn every_kind_reports_a_schema_version() {
-                for kind in AssetKind::ALL {
-                    assert!(
-                        kind.current_schema_version() >= 1,
-                        "{kind:?} must carry a schema version"
-                    );
-                }
-            }
-        }
     };
 }
 

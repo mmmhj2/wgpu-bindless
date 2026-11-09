@@ -273,19 +273,16 @@ mod test {
         let positions = [
             // Half identity, half rotation: (1,0,0) -> 0.5*(1,0,0) + 0.5*(0,1,0).
             VertexBufferPosition { position: [1.0, 0.0, 0.0] },
-            // Only the second slot is used, so the weight must still be applied.
-            VertexBufferPosition { position: [1.0, 0.0, 0.0] },
-            // Zero weights in the first slot must be skipped, not multiplied in.
+            // The first slot has a zero weight and must be skipped, so only the
+            // (rotating) second slot contributes.
             VertexBufferPosition { position: [1.0, 0.0, 0.0] },
         ];
         let attributes = [
             VertexBufferOthers { color: [1.0, 1.0, 1.0, 1.0], normal: [0.0, 1.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0], uv0: [0.0, 0.0] },
             VertexBufferOthers { color: [1.0, 1.0, 1.0, 1.0], normal: [0.0, 1.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0], uv0: [0.0, 0.0] },
-            VertexBufferOthers { color: [1.0, 1.0, 1.0, 1.0], normal: [0.0, 1.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0], uv0: [0.0, 0.0] },
         ];
         let bones = [
             VertexBufferSkinning { bone_indices: [0, 1, 0, 0], bone_weights: [0.5, 0.5, 0.0, 0.0] },
-            VertexBufferSkinning { bone_indices: [0, 1, 0, 0], bone_weights: [0.0, 1.0, 0.0, 0.0] },
             VertexBufferSkinning { bone_indices: [0, 1, 0, 0], bone_weights: [0.0, 1.0, 0.0, 0.0] },
         ];
 
@@ -294,7 +291,6 @@ mod test {
 
         assert_vec3(deformed_positions[0], [0.5, 0.5, 0.0], "blended");
         assert_vec3(deformed_positions[1], [0.0, 1.0, 0.0], "second slot only");
-        assert_vec3(deformed_positions[2], [0.0, 1.0, 0.0], "zero weight skipped");
 
         // The blended normal is normalized after accumulation:
         // 0.5*(0,1,0) + 0.5*(-1,0,0) = (-0.5,0.5,0) -> (-1,1,0)/sqrt(2).

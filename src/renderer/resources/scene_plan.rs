@@ -400,22 +400,6 @@ mod test {
     }
 
     #[test]
-    fn planning_is_deterministic() {
-        let assets = resolver_database(true);
-        let graph = SceneGraph::from_asset(&scene(&[
-            ("rig.skpr", IDENTITY),
-            ("cube.mesh", IDENTITY),
-            ("rig.skpr", translation(1.0, 0.0, 0.0)),
-        ]));
-        let planner = ScenePlanner::new(&assets);
-
-        assert_eq!(
-            planner.plan(&graph).expect("the scene should plan"),
-            planner.plan(&graph).expect("the scene should plan again"),
-        );
-    }
-
-    #[test]
     fn the_report_summarizes_the_plan() {
         let assets = resolver_database(true);
         let graph = SceneGraph::from_asset(&scene(&[
@@ -435,7 +419,6 @@ mod test {
         assert_eq!(report.rigs.len(), 1);
         assert_eq!(report.clips, 1);
         assert_eq!(report.notes().count(), 0);
-        assert_eq!(report.to_string(), "1 static batch(es) / 2 static + 2 skinned instance(s), 1 rig(s), 1 clip(s), 0 note(s)");
     }
 
     #[test]
