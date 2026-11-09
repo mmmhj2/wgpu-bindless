@@ -21,7 +21,7 @@ use crate::asset::{
 /// persisted to its container, and then registered as an immutable `Arc<Asset>`.
 ///
 /// TODO: the database is keyed by `String` names, so every lookup re-hashes and
-/// every consumer (`GpuAssetStore`, `ClipCatalog`) clones strings. Using u32
+/// every consumer (`GpuAssetStore`, `ScenePlanner`) clones strings. Using u32
 /// may yield better performance.
 pub struct AssetLoader {
     database: AssetDatabase,

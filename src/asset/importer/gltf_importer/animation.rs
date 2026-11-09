@@ -15,7 +15,7 @@ use std::{collections::{HashMap, HashSet}, num::NonZero};
 use cgmath::{InnerSpace, Matrix4, Quaternion, SquareMatrix, Vector3};
 
 use crate::asset::asset_types::{
-    animation_asset::BakedTrack,
+    animation_asset::{BakedTrack, baked_texture_height, joint_texture_width, weight_texture_width},
     texture_asset::{Sampler, TexelData, TextureAsset, TextureDimension::D2, TextureFormat},
 };
 
@@ -536,9 +536,12 @@ pub(super) fn bake_joint_track(
     let texture = TextureAsset {
         format: TextureFormat::Rgba16Float,
         dimension: D2,
-        width: NonZero::new((joint_count * 4) as u32)
+        width: NonZero::new(joint_texture_width(joint_count))
             .ok_or(GltfImportError::MissingSkinningAttributes)?,
-        height: Some(NonZero::new(frame_count + 1).ok_or(GltfImportError::MissingSkinningAttributes)?),
+        height: Some(
+            NonZero::new(baked_texture_height(frame_count))
+                .ok_or(GltfImportError::MissingSkinningAttributes)?,
+        ),
         depth_or_array_slice: None,
         sampler: Sampler::default(),
         texels: TexelData::Plain(texels.into_boxed_slice()),
@@ -639,7 +642,7 @@ pub(super) fn bake_weight_track(
     let keyframes = split_weights(&flat, target_count);
     let frame_count = frame_count_for(duration, fps, MAX_FRAMES);
     // At least one texel per row, even for a target-less channel.
-    let width = target_count.div_ceil(4).max(1) as u32;
+    let width = weight_texture_width(target_count);
 
     let mut texels = Vec::with_capacity(frame_count as usize * width as usize * 8);
     for frame in 0..frame_count {
@@ -655,7 +658,10 @@ pub(super) fn bake_weight_track(
         format: TextureFormat::Rgba16Float,
         dimension: D2,
         width: NonZero::new(width).ok_or(GltfImportError::ZeroDimension)?,
-        height: Some(NonZero::new(frame_count + 1).ok_or(GltfImportError::ZeroDimension)?),
+        height: Some(
+            NonZero::new(baked_texture_height(frame_count))
+                .ok_or(GltfImportError::ZeroDimension)?,
+        ),
         depth_or_array_slice: None,
         sampler: Sampler::default(),
         texels: TexelData::Plain(texels.into_boxed_slice()),
