@@ -138,8 +138,8 @@ mod test {
 
             // Layout must stay in sync with `Immediate` in `gpu_skinning.wgsl`.
             let mut immediates = [0u8; 8];
-            immediates[..4].copy_from_slice(&(animation_handle.index() as u32).to_le_bytes());
-            immediates[4..].copy_from_slice(&frame.to_le_bytes());
+            immediates[..4].copy_from_slice(&(animation_handle.index() as u32).to_ne_bytes());
+            immediates[4..].copy_from_slice(&frame.to_ne_bytes());
             cp.set_immediates(0, &immediates);
 
             cp.dispatch_workgroups(1, 1, 1);

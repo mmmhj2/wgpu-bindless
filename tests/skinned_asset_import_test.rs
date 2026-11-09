@@ -208,29 +208,13 @@ mod test {
         }
     }
 
-    /// Decode one IEEE-754 binary16 value.
-    fn f16_to_f32(bits: u16) -> f32 {
-        let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
-        let exponent = ((bits >> 10) & 0x1F) as i32;
-        let mantissa = (bits & 0x3FF) as f32;
-
-        let magnitude = if exponent == 0 {
-            mantissa * 2f32.powi(-24)
-        } else if exponent == 0x1F {
-            if mantissa == 0.0 { f32::INFINITY } else { f32::NAN }
-        } else {
-            (1.0 + mantissa / 1024.0) * 2f32.powi(exponent - 15)
-        };
-        sign * magnitude
-    }
-
     /// Read one texel of the baked animation texture as four floats.
     fn texel_at(texels: &[u8], width: usize, x: usize, y: usize) -> [f32; 4] {
         let offset = (y * width + x) * 8;
         let mut value = [0.0f32; 4];
         for (channel, slot) in value.iter_mut().enumerate() {
-            let bits = u16::from_le_bytes([texels[offset + channel * 2], texels[offset + channel * 2 + 1]]);
-            *slot = f16_to_f32(bits);
+            let bits = half::f16::from_ne_bytes([texels[offset + channel * 2], texels[offset + channel * 2 + 1]]);
+            *slot = bits.to_f32();
         }
         value
     }

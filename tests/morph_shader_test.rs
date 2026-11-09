@@ -177,9 +177,9 @@ mod test {
             // Layout must stay in sync with `Immediate` in
             // `gpu_vertex_morph.wgsl`.
             let mut immediates = [0u8; 12];
-            immediates[..4].copy_from_slice(&(weights.index() as u32).to_le_bytes());
-            immediates[4..8].copy_from_slice(&frame.to_le_bytes());
-            immediates[8..].copy_from_slice(&channels.to_le_bytes());
+            immediates[..4].copy_from_slice(&(weights.index() as u32).to_ne_bytes());
+            immediates[4..8].copy_from_slice(&frame.to_ne_bytes());
+            immediates[8..].copy_from_slice(&channels.to_ne_bytes());
             cp.set_immediates(0, &immediates);
 
             cp.dispatch_workgroups((positions.len() as u32).div_ceil(WORKGROUP_SIZE), 1, 1);
