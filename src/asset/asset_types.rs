@@ -6,7 +6,7 @@ pub mod deformable_mesh_asset;
 pub mod texture_asset;
 pub mod vertex;
 
-use std::{fs::File, io::{Read, Write}};
+use std::{fs::File, io::{Read, Write}, path::Path};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -18,7 +18,7 @@ use crate::asset::{
 
 /// Name of the ZIP entry holding the serialized [`AssetMetadata`].
 const METADATA_ENTRY: &str = "metadata";
-/// Name of the ZIP entry holding the serialized [`AssetData`].
+/// Name of the ZIP entry holding the serialized [`AssetPayload`].
 const PAYLOAD_ENTRY: &str = "payload";
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -49,110 +49,164 @@ impl AssetMetadata {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug)]
-#[non_exhaustive]
-pub enum AssetData {
-    StaticMeshAssetType(StaticMeshAsset),
-    TextureAssetType(TextureAsset),
-    SceneAssetType(SceneAsset),
-    /// Asset type `SkinnedMeshAsset` has been renamed to [`DeformableMeshAsset`].
-    /// The enum variant is kept intact for stable deserialization.
-    SkinnedMeshAssetType(DeformableMeshAsset),
-    AnimationAssetType(AnimationAsset),
-    SkinAssetType(SkinAsset),
-    VertexMorphTargetAssetType(VertexMorphTargetAsset)
-}
-
-impl AssetData {
-    /// The concrete kind of asset this payload holds.
-    pub fn kind(&self) -> AssetKind {
-        match self {
-            AssetData::StaticMeshAssetType(_) => AssetKind::StaticMesh,
-            AssetData::TextureAssetType(_) => AssetKind::Texture,
-            AssetData::SceneAssetType(_) => AssetKind::Scene,
-            AssetData::SkinnedMeshAssetType(_) => AssetKind::SkinnedMesh,
-            AssetData::AnimationAssetType(_) => AssetKind::Animation,
-            AssetData::SkinAssetType(_) => AssetKind::Skin,
-            AssetData::VertexMorphTargetAssetType(_) => AssetKind::VertexMorphTarget,
-        }
-    }
-}
-
-/// Discriminates the concrete asset type held by an [`AssetData`].
+/// Declares every concrete asset type, the single place to add a new one.
 ///
-/// Needed to stamp provenance and detect schema changes.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum AssetKind {
-    StaticMesh,
-    Texture,
-    Scene,
-    SkinnedMesh,
-    Animation,
-    Skin,
-    VertexMorphTarget,
-    /// Legacy kind, never produced any more: one glTF animation now bakes into a
-    /// single [`Animation`](Self::Animation) asset.
-    ///
-    /// Kept because provenance stamps the whole set of kinds an import job
-    /// produced, so dropping the variant would make every container of that job
-    /// undecodable instead of just its animations.
-    /// 
-    /// TODO: maybe delete all imported assets, re-import, and remove these.
-    SkinnedAnimation,
-    /// Legacy kind, see [`SkinnedAnimation`](Self::SkinnedAnimation).
-    VertexMorphAnimation
-}
-
-impl AssetKind {
-    /// The schema version currently compiled for this asset kind.
-    pub fn current_schema_version(self) -> u32 {
-        match self {
-            AssetKind::StaticMesh => <StaticMeshAsset as ConcreteAssetType>::SCHEMA_VERSION,
-            AssetKind::Texture => <TextureAsset as ConcreteAssetType>::SCHEMA_VERSION,
-            AssetKind::Scene => <SceneAsset as ConcreteAssetType>::SCHEMA_VERSION,
-            AssetKind::SkinnedMesh => <DeformableMeshAsset as ConcreteAssetType>::SCHEMA_VERSION,
-            AssetKind::Animation => <AnimationAsset as ConcreteAssetType>::SCHEMA_VERSION,
-            AssetKind::Skin => <SkinAsset as ConcreteAssetType>::SCHEMA_VERSION,
-            AssetKind::VertexMorphTarget => <VertexMorphTargetAsset as ConcreteAssetType>::SCHEMA_VERSION,
-            AssetKind::SkinnedAnimation => 2,
-            AssetKind::VertexMorphAnimation => 1,
+/// Each row generates:
+/// - the [`AssetPayload`] variant that is serialized into the container,
+/// - the matching [`AssetKind`] variant (same name, so kind and payload can
+///   never drift apart),
+/// - the `AssetKind::current_schema_version` arm,
+/// - the [`ConcreteAssetType`] impl for the Rust type.
+///
+/// The variant names are serialized and acts as the on-disk identity.
+/// Renaming one invalidates every container written by an older build, 
+/// which the loader treats as stale and re-imports.
+macro_rules! asset_types {
+    ($(
+        $variant:ident($ty:ty) : $version:expr,
+    )*) => {
+        /// The deserialized `payload` entry of an asset container.
+        ///
+        /// This is a serialization detail: consumers read assets through
+        /// [`AssetDatabase::get`](crate::asset::asset_database::AssetDatabase::get)
+        /// and never match on this enum.
+        #[doc(hidden)]
+        #[derive(Serialize, Deserialize, Debug)]
+        #[non_exhaustive]
+        pub enum AssetPayload {
+            $($variant($ty),)*
         }
-    }
+
+        /// The persisted identity of a concrete asset type.
+        ///
+        /// Used to stamp provenance and to report kind mismatches. It is
+        /// generated from the same table as [`AssetPayload`], so the two
+        /// always agree.
+        #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[non_exhaustive]
+        pub enum AssetKind {
+            $($variant,)*
+        }
+
+        impl AssetKind {
+            /// Every known kind, in declaration order.
+            pub const ALL: &'static [AssetKind] = &[$(Self::$variant,)*];
+
+            /// The schema version currently compiled for this asset kind.
+            pub fn current_schema_version(self) -> u32 {
+                match self {
+                    $(Self::$variant => <$ty as ConcreteAssetType>::SCHEMA_VERSION,)*
+                }
+            }
+        }
+
+        impl AssetPayload {
+            /// The concrete kind of asset this payload holds.
+            pub(crate) fn kind(&self) -> AssetKind {
+                match self {
+                    $(Self::$variant(_) => AssetKind::$variant,)*
+                }
+            }
+        }
+
+        $(
+            impl ConcreteAssetType for $ty {
+                const KIND: AssetKind = AssetKind::$variant;
+                const SCHEMA_VERSION: u32 = $version;
+
+                fn from_payload(payload: &AssetPayload) -> Option<&Self> {
+                    match payload {
+                        AssetPayload::$variant(value) => Some(value),
+                        _ => None,
+                    }
+                }
+
+                fn into_payload(self) -> AssetPayload {
+                    AssetPayload::$variant(self)
+                }
+            }
+        )*
+
+        #[cfg(test)]
+        mod asset_type_table_test {
+            use super::*;
+
+            #[test]
+            fn every_kind_reports_a_schema_version() {
+                for kind in AssetKind::ALL {
+                    assert!(
+                        kind.current_schema_version() >= 1,
+                        "{kind:?} must carry a schema version"
+                    );
+                }
+            }
+        }
+    };
 }
 
-pub trait ConcreteAssetType: Serialize + DeserializeOwned {
+asset_types! {
+    StaticMesh(StaticMeshAsset) : 1,
+    // 2: added `TextureFormat::Rgba16Float`.
+    Texture(TextureAsset) : 2,
+    // 2: node arena plus explicit roots.
+    Scene(SceneAsset) : 2,
+    // 2: Added morph target.
+    // 3: `animation: Vec` became `skinning: Option<Vec>`; morph-only meshes
+    //    store `None` instead of an empty sentinel stream.
+    DeformableMesh(DeformableMeshAsset) : 3,
+    Animation(AnimationAsset) : 1,
+    Skin(SkinAsset) : 1,
+    VertexMorphTarget(VertexMorphTargetAsset) : 1,
+}
+
+pub trait ConcreteAssetType: Serialize + DeserializeOwned + Sized {
+    /// The persisted identity of this concrete type.
+    const KIND: AssetKind;
+
     /// Version of this asset type's serialized layout and semantics.
     ///
     /// Bump whenever the layout or meaning of the type changes; every serialized
     /// asset of this kind then becomes stale and is re-imported.
     const SCHEMA_VERSION: u32;
+
+    /// Borrow this type out of a decoded payload.
+    #[doc(hidden)]
+    fn from_payload(payload: &AssetPayload) -> Option<&Self>;
+
+    /// Wrap this type into the payload that gets serialized.
+    #[doc(hidden)]
+    fn into_payload(self) -> AssetPayload;
 }
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Asset {
     metadata: AssetMetadata,
-    data    : AssetData
+    payload: AssetPayload
 }
 
 impl Asset {
-    pub fn new(metadata: AssetMetadata, data: AssetData) -> Self {
-        Self { metadata, data }
+    pub fn new<T: ConcreteAssetType>(metadata: AssetMetadata, payload: T) -> Self {
+        Self { metadata, payload: payload.into_payload() }
     }
 
     pub fn metadata(&self) -> &AssetMetadata { &self.metadata }
-    pub fn metadata_mut(&mut self) -> &mut AssetMetadata { &mut self.metadata }
+    pub(crate) fn metadata_mut(&mut self) -> &mut AssetMetadata { &mut self.metadata }
 
-    pub fn get_asset_file_path(&self) -> Option<&std::path::Path> { 
+    pub fn get_asset_file_path(&self) -> Option<&Path> {
         match &self.metadata.asset_file_path {
             Some(p) => Some(p.as_ref()),
             None => None
         }
     }
 
-    pub fn get_data(&self) -> &AssetData { &self.data }
-    pub fn get_data_mut(&mut self) -> &mut AssetData { &mut self.data }
-    
+    /// The concrete kind of asset this container holds.
+    pub(crate) fn kind(&self) -> AssetKind { self.payload.kind() }
+
+    /// Borrow the payload as `T`, or `None` when the kind does not match.
+    pub(crate) fn payload_as<T: ConcreteAssetType>(&self) -> Option<&T> {
+        T::from_payload(&self.payload)
+    }
+
     /// Serialize the asset into its on-disk ZIP container.
     ///
     /// Metadata and payload are stored as two separate, uncompressed entries so
@@ -186,7 +240,7 @@ fn write_asset_container(path: &std::path::Path, asset: &Asset) -> Result<(), As
     archive.write_all(&metadata)
         .map_err(|source| AssetIoError::EntryWrite { path: path.to_path_buf(), entry: METADATA_ENTRY, source })?;
 
-    let payload = flexbuffers::to_vec(&asset.data)
+    let payload = flexbuffers::to_vec(&asset.payload)
         .map_err(|source| AssetIoError::Serialize { what: "asset payload", source })?;
     archive.start_file(PAYLOAD_ENTRY, options)
         .map_err(|source| AssetIoError::Entry { path: path.to_path_buf(), entry: PAYLOAD_ENTRY.to_string(), source })?;
@@ -219,6 +273,6 @@ fn read_asset_container(path: &std::path::Path) -> Result<Asset, AssetIoError> {
     let mut archive = zip::ZipArchive::new(file)
         .map_err(|source| AssetIoError::Container { path: path.to_path_buf(), source })?;
     let metadata: AssetMetadata = read_asset_entry(&mut archive, path, METADATA_ENTRY)?;
-    let data: AssetData = read_asset_entry(&mut archive, path, PAYLOAD_ENTRY)?;
-    Ok(Asset::new(metadata, data))
+    let payload: AssetPayload = read_asset_entry(&mut archive, path, PAYLOAD_ENTRY)?;
+    Ok(Asset { metadata, payload })
 }
