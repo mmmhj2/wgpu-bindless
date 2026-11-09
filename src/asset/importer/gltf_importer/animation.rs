@@ -18,7 +18,6 @@ use crate::asset::asset_types::{
     animation_asset::BakedTrack,
     texture_asset::{Sampler, TexelData, TextureAsset, TextureDimension::D2, TextureFormat},
 };
-use crate::util::f16::f32_to_f16_bits;
 
 use super::common::GltfImportError;
 use super::scene::SkinUsage;
@@ -503,7 +502,7 @@ pub(super) fn bake_joint_track(
         for matrix in matrices {
             for column in matrix {
                 for channel in column {
-                    texels.extend_from_slice(&f32_to_f16_bits(channel).to_le_bytes());
+                    texels.extend_from_slice(&half::f16::from_f32(channel).to_ne_bytes());
                 }
             }
         }
@@ -528,7 +527,7 @@ pub(super) fn bake_joint_track(
         for matrix in matrices {
             for column in matrix {
                 for channel in column {
-                    texels.extend_from_slice(&f32_to_f16_bits(channel).to_le_bytes());
+                    texels.extend_from_slice(&half::f16::from_f32(channel).to_ne_bytes());
                 }
             }
         }
@@ -592,7 +591,7 @@ fn write_weight_row(texels: &mut Vec<u8>, weights: &[f32], width: u32) {
     for x in 0..width as usize {
         for channel in 0..4usize {
             let value = weights.get(x * 4 + channel).copied().unwrap_or(0.0);
-            texels.extend_from_slice(&f32_to_f16_bits(value).to_le_bytes());
+            texels.extend_from_slice(&half::f16::from_f32(value).to_ne_bytes());
         }
     }
 }
@@ -856,8 +855,8 @@ mod test {
 
         // Target 7 is lane 3 of the second texel.
         let offset = 8 + 3 * 2;
-        let bits = u16::from_le_bytes([texels[offset], texels[offset + 1]]);
-        assert_eq!(bits, f32_to_f16_bits(1.0));
+        let bits = half::f16::from_ne_bytes([texels[offset], texels[offset + 1]]);
+        assert_eq!(bits, half::f16::from_f32(1.0));
     }
 
     #[test]

@@ -8,23 +8,6 @@ use rust_renderer::{app::{DefaultAppHandler, build_event_loop}, asset::asset_typ
     Sampler, TexelData, TextureAsset, TextureDimension, TextureFormat,
 }, renderer::window::RendererState};
 
-/// Encode a value as IEEE-754 binary16.
-///
-/// Only the exact values the tests need are supported; that keeps the helper
-/// free of rounding logic while still producing bit-exact input.
-pub fn f16_bits(value: f32) -> u16 {
-    match value {
-        0.0 => 0x0000,
-        0.25 => 0x3400,
-        0.5 => 0x3800,
-        0.75 => 0x3A00,
-        1.0 => 0x3C00,
-        2.0 => 0x4000,
-        -1.0 => 0xBC00,
-        other => panic!("this helper only encodes the exact values the tests use, got {other}"),
-    }
-}
-
 /// Build a one-frame animation texture from column-major joint matrices.
 ///
 /// `columns` holds four columns per joint, laid out exactly like the baked
@@ -36,7 +19,7 @@ pub fn joint_matrix_texture(columns: &[[f32; 4]]) -> TextureAsset {
     let mut texels = Vec::with_capacity(columns.len() * 4 * 2);
     for column in columns {
         for channel in *column {
-            texels.extend_from_slice(&f16_bits(channel).to_le_bytes());
+            texels.extend_from_slice(&half::f16::from_f32(channel).to_ne_bytes());
         }
     }
 
