@@ -6,7 +6,7 @@ use rust_renderer::{
         asset_loader::AssetLoader,
         asset_store::{ImportJob, ImportManifest, ManifestEntry},
         asset_types::{scene_asset::SceneAsset, texture_asset::TextureAsset},
-        importer::{gltf_importer::GltfImporter, image_file_importer::ColorSpace},
+        importer::{ColorSpace, gltf_importer::GltfImporter},
     }, renderer::{
         drawable::draw_list::{DrawList, DrawableType}, orchestrator::{RenderOrchestrator, RendererConfig}, pipeline::{
             key::{PipelineKey, VertexLayoutKey},

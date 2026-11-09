@@ -6,7 +6,7 @@ use rust_renderer::{
         asset_loader::AssetLoader,
         asset_store::{ImportJob, ImportManifest, ManifestEntry},
         asset_types::texture_asset::TextureAsset,
-        importer::image_file_importer::ColorSpace,
+        importer::ColorSpace,
     },
     renderer::{
         drawable::{drawable_mesh_traits::DrawableMesh, immediate_mesh::ImmediateMeshBuilder},

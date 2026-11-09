@@ -7,9 +7,9 @@ mod test {
         asset_loader::AssetLoader,
         asset_types::{Asset, AssetKind, AssetMetadata, scene_asset::SceneAsset, texture_asset::TextureAsset},
         importer::{
-            AssetImporter,
+            AssetImporter, ColorSpace,
             gltf_importer::GltfImporter,
-            image_file_importer::{ColorSpace, ImageFileImporter},
+            image_file_importer::ImageFileImporter,
         },
         provenance::{AssetTypeStamp, ImportProvenance, SourceFingerprint},
     };

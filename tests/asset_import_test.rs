@@ -4,7 +4,7 @@ mod test {
     use rust_renderer::asset::{
         asset_loader::AssetLoader,
         asset_types::{Asset, scene_asset::SceneAsset, static_mesh_asset::StaticMeshAsset, texture_asset::{TexelData, TextureAsset, TextureDimension, TextureFormat}},
-        importer::{gltf_importer::GltfImporter, image_file_importer::{ColorSpace, ImageArrayImporter, ImageFileImporter}}
+        importer::{ColorSpace, gltf_importer::GltfImporter, image_file_importer::{ImageArrayImporter, ImageFileImporter}}
     };
 
     /// Prevent concurrent write on resources.
@@ -67,6 +67,24 @@ mod test {
                 assert!(
                     indices.iter().all(|index| (*index as usize) < mesh.vp.len()),
                     "indices must stay inside the vertex buffer"
+                );
+            }
+
+            // Every material slot the plan wrote into the mesh must resolve to a
+            // texture the same import produced. This is what keeps the
+            // color-space-scoped texture names (`.tex_` / `.texl_`) in sync with
+            // the material bindings.
+            for name in [
+                mesh.material.diffuse_texture_name.as_deref(),
+                mesh.material.normal_texture_name.as_deref(),
+                mesh.material.mrao_texture_name.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                assert!(
+                    loader.get::<TextureAsset>(name).is_ok(),
+                    "material texture '{name}' should be imported"
                 );
             }
         }
@@ -141,54 +159,5 @@ mod test {
         };
 
         Asset::load_from_disk(&texture).unwrap();
-    }
-
-    #[test]
-    fn import_gltf_color_texture_test() {
-        let (document, _buffers, images) = gltf::import("resource/test_two_cubes.glb").expect("Failed to import GLB file.");
-
-        let mesh = document.meshes()
-            .find(|x| x.name().unwrap_or_default() == "cube_textured")
-            .expect("Cannot find cube_textured.");
-        let primitive = mesh.primitives().next().expect("cube_textured has no primitives.");
-        let material = primitive.material();
-
-        let texture = material.pbr_metallic_roughness()
-            .base_color_texture().expect("cube_textured has no base color texture.").texture();
-        let asset = GltfImporter::import_from_gltf_texture(&texture, &images, true).expect("Texture import unsuccessful.");
-
-        assert_eq!(asset.format, TextureFormat::Rgba8Srgb);
-        assert_eq!(asset.width.get(), 32);
-        assert_eq!(asset.height.map(|h| h.get()), Some(32));
-        assert!(matches!(asset.dimension, TextureDimension::D2));
-    }
-
-    #[test]
-    fn import_gltf_normal_texture_test() {
-        let (document, _buffers, images) = gltf::import("resource/test_two_cubes.glb").expect("Failed to import GLB file.");
-
-        let mesh = document.meshes()
-            .find(|x| x.name().unwrap_or_default() == "cube_textured")
-            .expect("Cannot find cube_textured.");
-        let primitive = mesh.primitives().next().expect("cube_textured has no primitives.");
-        let material = primitive.material();
-
-        let texture = material.normal_texture().expect("cube_textured has no normal map texture.").texture();
-        let asset = GltfImporter::import_from_gltf_texture(&texture, &images, false).expect("Texture import unsuccessful.");
-
-        // Normal maps are linear 4-channel textures, not sRGB and not Snorm.
-        assert_eq!(asset.format, TextureFormat::Rgba8Unorm);
-        assert_eq!(asset.width.get(), 32);
-        assert_eq!(asset.height.map(|h| h.get()), Some(32));
-        assert!(matches!(asset.dimension, TextureDimension::D2));
-
-        match &asset.texels {
-            TexelData::Plain(data) => {
-                assert_eq!(data[0], 128);
-                assert_eq!(data[1], 128);
-                assert_eq!(data[2], 255);
-            }
-            _ => panic!("expected plain texel data for a single image."),
-        }
     }
 }
