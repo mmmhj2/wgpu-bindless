@@ -1,10 +1,10 @@
 #[cfg(test)]
 mod test {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::{Mutex, MutexGuard};
     use rust_renderer::asset::{
-        asset_manager::AssetManager,
-        asset_types::{Asset, AssetData, texture_asset::{TexelData, TextureDimension, TextureFormat}},
+        asset_loader::AssetLoader,
+        asset_types::{Asset, scene_asset::SceneAsset, texture_asset::{TexelData, TextureAsset, TextureDimension, TextureFormat}},
         importer::{gltf_importer::GltfImporter, image_file_importer::{ColorSpace, ImageArrayImporter, ImageFileImporter}}
     };
 
@@ -22,14 +22,15 @@ mod test {
 
         let test_filename: PathBuf;
         {
-            let asset_manager = AssetManager::new();
-            asset_manager.import(GltfImporter::new("resource/test_two_cubes.glb")).expect("import should succeed");
-            asset_manager.save_to_disk().unwrap();
-            {
-                let db = asset_manager.get_database();
-                let a = db.iter().next().expect("some asset should present");
-                test_filename = a.1.as_ref().read().unwrap().get_asset_file_path().expect("asset path should present").into();
-            }
+            let mut loader = AssetLoader::new();
+            loader.import(GltfImporter::new("resource/test_two_cubes.glb")).expect("import should succeed");
+            let scene_name = GltfImporter::scene_subasset_name(Path::new("resource/test_two_cubes.glb"), 0)
+                .expect("scene name should resolve");
+            test_filename = loader.get::<SceneAsset>(&scene_name)
+                .expect("scene asset should be present")
+                .path()
+                .expect("asset path should present")
+                .to_path_buf();
         }
 
         Asset::load_from_disk(&test_filename).unwrap();
@@ -40,41 +41,36 @@ mod test {
         let _guard = resource_lock();
 
         let gltf_path = std::path::Path::new("resource/test_two_cubes.glb");
-        let asset_manager = AssetManager::new();
-        asset_manager.import(GltfImporter::new(gltf_path)).expect("import should succeed");
+        let mut loader = AssetLoader::new();
+        loader.import(GltfImporter::new(gltf_path)).expect("import should succeed");
 
         let scene_name = GltfImporter::scene_subasset_name(gltf_path, 0).expect("scene name should resolve");
-        let asset = asset_manager.get_asset(&scene_name).expect("scene asset should be present");
-        let asset = asset.read().unwrap();
-        match asset.get_data() {
-            AssetData::SceneAssetType(scene) => {
-                // The test scene has two root nodes, each with one primitive.
-                assert_eq!(scene.nodes.len(), 2, "scene asset should preserve both glTF nodes.");
-                assert_eq!(scene.roots.len(), 2, "both test nodes are scene roots.");
-                assert!(
-                    scene.nodes.iter().all(|node| !node.mesh_subasset_names.is_empty()),
-                    "every test node should reference a mesh primitive."
-                );
-                for root in &scene.roots {
-                    assert!((*root as usize) < scene.nodes.len(), "scene roots must index into nodes.");
-                }
-                for node in &scene.nodes {
-                    for child in &node.children {
-                        assert!((*child as usize) < scene.nodes.len(), "scene children must index into nodes.");
-                    }
-                }
+        let scene = loader.get::<SceneAsset>(&scene_name).expect("scene asset should be present");
 
-                // Local transforms are preserved instead of being baked into a world matrix.
-                let translated = scene.nodes.iter()
-                    .find(|node| node.name.as_deref() == Some("cube_textured"))
-                    .expect("cube_textured node should be present.");
-                assert!(
-                    (translated.local_matrix[3][1] - 3.1607275).abs() < 1e-5,
-                    "cube_textured should keep its local Y translation."
-                );
-            }
-            _ => panic!("expected a scene asset, got another asset kind."),
+        // The test scene has two root nodes, each with one primitive.
+        assert_eq!(scene.nodes.len(), 2, "scene asset should preserve both glTF nodes.");
+        assert_eq!(scene.roots.len(), 2, "both test nodes are scene roots.");
+        assert!(
+            scene.nodes.iter().all(|node| !node.mesh_subasset_names.is_empty()),
+            "every test node should reference a mesh primitive."
+        );
+        for root in &scene.roots {
+            assert!((*root as usize) < scene.nodes.len(), "scene roots must index into nodes.");
         }
+        for node in &scene.nodes {
+            for child in &node.children {
+                assert!((*child as usize) < scene.nodes.len(), "scene children must index into nodes.");
+            }
+        }
+
+        // Local transforms are preserved instead of being baked into a world matrix.
+        let translated = scene.nodes.iter()
+            .find(|node| node.name.as_deref() == Some("cube_textured"))
+            .expect("cube_textured node should be present.");
+        assert!(
+            (translated.local_matrix[3][1] - 3.1607275).abs() < 1e-5,
+            "cube_textured should keep its local Y translation."
+        );
     }
 
     #[test]
@@ -83,14 +79,14 @@ mod test {
 
         let test_filename: PathBuf;
         {
-            let asset_manager = AssetManager::new();
-            asset_manager.import(ImageFileImporter::new("resource/skybox/back.jpg", ColorSpace::Srgb)).expect("import should succeed");
-            asset_manager.save_to_disk().unwrap();
-            {
-                let db = asset_manager.get_database();
-                let a = db.iter().next().expect("some asset should present");
-                test_filename = a.1.as_ref().read().unwrap().get_asset_file_path().expect("asset path should present").into();
-            }
+            let mut loader = AssetLoader::new();
+            loader.import(ImageFileImporter::new("resource/skybox/back.jpg", ColorSpace::Srgb)).expect("import should succeed");
+            test_filename = loader.iter::<TextureAsset>()
+                .next()
+                .expect("some texture should be imported")
+                .path()
+                .expect("asset path should present")
+                .to_path_buf();
         }
 
         Asset::load_from_disk(&test_filename).unwrap();
@@ -102,8 +98,8 @@ mod test {
 
         let test_filename: PathBuf;
         {
-            let asset_manager = AssetManager::new();
-            asset_manager.import(ImageArrayImporter::new(
+            let mut loader = AssetLoader::new();
+            loader.import(ImageArrayImporter::new(
                 Some(String::from("skybox")),
                 [
                     "resource/skybox/right.jpg",
@@ -115,12 +111,12 @@ mod test {
                 ],
                 ColorSpace::Srgb
             )).expect("import should succeed");
-            asset_manager.save_to_disk().unwrap();
-            {
-                let db = asset_manager.get_database();
-                let a = db.iter().next().expect("some asset should present");
-                test_filename = a.1.as_ref().read().unwrap().get_asset_file_path().expect("asset path should present").into();
-            }
+            test_filename = loader.iter::<TextureAsset>()
+                .next()
+                .expect("some texture should be imported")
+                .path()
+                .expect("asset path should present")
+                .to_path_buf();
         }
 
         Asset::load_from_disk(&test_filename).unwrap();

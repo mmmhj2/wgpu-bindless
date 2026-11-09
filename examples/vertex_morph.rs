@@ -6,9 +6,9 @@ use std::{path::Path, sync::Arc, time::Instant};
 use rust_renderer::{
     app::DefaultAppHandler,
     asset::{
-        asset_manager::AssetManager,
+        asset_loader::AssetLoader,
         asset_store::{ImportJob, ImportManifest, ManifestEntry},
-        asset_types::AssetData::SceneAssetType,
+        asset_types::scene_asset::SceneAsset,
         importer::gltf_importer::GltfImporter,
     },
     renderer::{
@@ -37,14 +37,14 @@ struct State {
     light: Light,
     /// Start of the current frame's animation delta.
     last_tick: Instant,
-    _asset_manager: AssetManager,
+    _loader: AssetLoader,
 }
 
 impl RendererState for State {
     async fn new(window: Arc<Window>) -> Self {
         let mut orchestrator = RenderOrchestrator::new(window, RendererConfig::default()).await;
 
-        let asset_manager = AssetManager::new();
+        let mut loader = AssetLoader::new();
         let manifest_path = Path::new(MANIFEST_PATH);
         let mut manifest = ImportManifest::load(manifest_path).expect("failed to load import manifest");
         if manifest.entries.is_empty() {
@@ -54,18 +54,14 @@ impl RendererState for State {
             }];
             manifest.save(manifest_path).expect("failed to save import manifest");
         }
-        asset_manager.import_manifest(manifest_path).expect("failed to import manifest");
+        loader.import_manifest(manifest_path).expect("failed to import manifest");
 
         let draw_list = {
             let scene_name = GltfImporter::scene_subasset_name(Path::new(GLTF_PATH), 0)
                 .expect("failed to resolve scene subasset name");
-            let asset = asset_manager.get_asset(&scene_name).expect("gltf scene asset should be present");
-            let asset = asset.read().expect("failed to read gltf scene asset");
-            let SceneAssetType(scene) = asset.get_data() else {
-                panic!("asset '{scene_name}' is not a scene asset");
-            };
+            let scene = loader.get::<SceneAsset>(&scene_name).expect("gltf scene asset should be present");
             orchestrator
-                .prepare_scene(&asset_manager, scene)
+                .prepare_scene(&loader, &scene)
                 .expect("failed to prepare the scene")
         };
 
@@ -92,7 +88,7 @@ impl RendererState for State {
             camera,
             light,
             last_tick: Instant::now(),
-            _asset_manager: asset_manager,
+            _loader: loader,
         }
     }
 

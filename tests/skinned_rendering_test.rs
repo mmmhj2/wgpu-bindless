@@ -13,8 +13,8 @@ mod test {
     use std::{path::PathBuf, sync::Arc};
     use rust_renderer::{
         asset::{
-            asset_manager::AssetManager,
-            asset_types::AssetData,
+            asset_loader::AssetLoader,
+            asset_types::scene_asset::SceneAsset,
             importer::gltf_importer::GltfImporter,
         },
         renderer::{
@@ -59,7 +59,7 @@ mod test {
         camera: CameraPerspective,
         light: Light,
         rendered_frames: u32,
-        _asset_manager: AssetManager,
+        _loader: AssetLoader,
     }
 
     impl RendererState for State {
@@ -68,18 +68,14 @@ mod test {
 
             let dir = temp_workspace();
             let glb = dir.join("Fox.glb");
-            let asset_manager = AssetManager::new();
-            asset_manager.import(GltfImporter::new(&glb)).expect("import should succeed");
+            let mut loader = AssetLoader::new();
+            loader.import(GltfImporter::new(&glb)).expect("import should succeed");
 
             let mut draw_list = {
                 let scene_name = GltfImporter::scene_subasset_name(&glb, 0).expect("scene name should resolve");
-                let asset = asset_manager.get_asset(&scene_name).expect("gltf scene asset should be present");
-                let asset = asset.read().expect("failed to read gltf scene asset");
-                let AssetData::SceneAssetType(scene) = asset.get_data() else {
-                    panic!("asset '{scene_name}' is not a scene asset");
-                };
+                let scene = loader.get::<SceneAsset>(&scene_name).expect("gltf scene asset should be present");
                 orchestrator
-                    .prepare_scene(&asset_manager, scene)
+                    .prepare_scene(&loader, &scene)
                     .expect("failed to prepare the scene")
             };
 
@@ -137,7 +133,7 @@ mod test {
                 camera,
                 light,
                 rendered_frames: 0,
-                _asset_manager: asset_manager,
+                _loader: loader,
             }
         }
 

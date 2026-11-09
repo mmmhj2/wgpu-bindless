@@ -3,8 +3,14 @@ mod test {
     use std::path::PathBuf;
 
     use rust_renderer::asset::{
-        asset_manager::AssetManager,
-        asset_types::{animation_asset::BakedTrack, AssetData, texture_asset::TextureFormat},
+        asset_loader::AssetLoader,
+        asset_types::{
+            animation_asset::{AnimationAsset, BakedTrack},
+            deformable_mesh_asset::DeformableMeshAsset,
+            scene_asset::SceneAsset,
+            skin_asset::SkinAsset,
+            texture_asset::TextureFormat,
+        },
         importer::gltf_importer::GltfImporter,
     };
 
@@ -32,8 +38,8 @@ mod test {
     fn imports_skin_and_skinned_primitive() {
         let dir = temp_workspace("import");
         let glb = dir.join("Fox.glb");
-        let manager = AssetManager::new();
-        manager.import(GltfImporter::new(&glb)).expect("skinned glTF import should succeed");
+        let mut loader = AssetLoader::new();
+        loader.import(GltfImporter::new(&glb)).expect("skinned glTF import should succeed");
 
         let skinned_name = GltfImporter::skinned_primitive_subasset_name(&glb, 0, 0)
             .expect("skinned primitive name should resolve");
@@ -42,11 +48,8 @@ mod test {
         let scene_name = GltfImporter::scene_subasset_name(&glb, 0)
             .expect("scene name should resolve");
 
-        let asset = manager.get_asset(&skinned_name).expect("skinned primitive should be imported");
-        let asset = asset.read().unwrap();
-        let AssetData::SkinnedMeshAssetType(mesh) = asset.get_data() else {
-            panic!("'{skinned_name}' is not a skinned mesh asset");
-        };
+        let mesh = loader.get::<DeformableMeshAsset>(&skinned_name)
+            .expect("skinned primitive should be imported");
 
         let skinning = mesh
             .skinning
@@ -73,11 +76,7 @@ mod test {
             assert!((sum - 1.0).abs() < 1e-4, "weights must sum to 1, got {sum}");
         }
 
-        let asset = manager.get_asset(&skin_name).expect("skin should be imported");
-        let asset = asset.read().unwrap();
-        let AssetData::SkinAssetType(skin) = asset.get_data() else {
-            panic!("'{skin_name}' is not a skin asset");
-        };
+        let skin = loader.get::<SkinAsset>(&skin_name).expect("skin should be imported");
         assert_eq!(skin.joints.len(), JOINT_COUNT);
         assert_eq!(skin.scene, scene_name, "the skin is scoped to its owning scene");
     }
@@ -86,19 +85,15 @@ mod test {
     fn scene_node_references_the_skinned_primitive() {
         let dir = temp_workspace("scene");
         let glb = dir.join("Fox.glb");
-        let manager = AssetManager::new();
-        manager.import(GltfImporter::new(&glb)).expect("skinned glTF import should succeed");
+        let mut loader = AssetLoader::new();
+        loader.import(GltfImporter::new(&glb)).expect("skinned glTF import should succeed");
 
         let skinned_name = GltfImporter::skinned_primitive_subasset_name(&glb, 0, 0)
             .expect("skinned primitive name should resolve");
         let scene_name = GltfImporter::scene_subasset_name(&glb, 0)
             .expect("scene name should resolve");
 
-        let asset = manager.get_asset(&scene_name).expect("scene should be imported");
-        let asset = asset.read().unwrap();
-        let AssetData::SceneAssetType(scene) = asset.get_data() else {
-            panic!("'{scene_name}' is not a scene asset");
-        };
+        let scene = loader.get::<SceneAsset>(&scene_name).expect("scene should be imported");
 
         let skinned_node = scene.nodes.iter()
             .find(|node| node.name.as_deref() == Some("fox"))
@@ -110,13 +105,13 @@ mod test {
     fn skinned_only_mesh_does_not_emit_a_static_variant() {
         let dir = temp_workspace("no_static");
         let glb = dir.join("Fox.glb");
-        let manager = AssetManager::new();
-        manager.import(GltfImporter::new(&glb)).expect("skinned glTF import should succeed");
+        let mut loader = AssetLoader::new();
+        loader.import(GltfImporter::new(&glb)).expect("skinned glTF import should succeed");
 
         // The Fox mesh is only ever placed on a skinned node, so a static
         // variant would be an orphan asset.
         assert!(
-            manager.get_asset("Fox.glb.prim_0_0").is_none(),
+            !loader.contains("Fox.glb.prim_0_0"),
             "a skinned-only mesh must not produce a static primitive asset"
         );
     }
@@ -126,22 +121,19 @@ mod test {
         let dir = temp_workspace("roundtrip");
         let glb = dir.join("Fox.glb");
         {
-            let manager = AssetManager::new();
-            manager.import(GltfImporter::new(&glb)).expect("skinned glTF import should succeed");
+            let mut loader = AssetLoader::new();
+            loader.import(GltfImporter::new(&glb)).expect("skinned glTF import should succeed");
         }
 
-        // A fresh manager can only succeed if the new asset kinds serialize.
-        let loader = AssetManager::new();
+        // A fresh loader can only succeed if the new asset kinds serialize.
+        let mut loader = AssetLoader::new();
         let report = loader.load_directory(&dir);
         assert_eq!(report.failed, 0, "every persisted asset should deserialize");
 
         let skinned_name = GltfImporter::skinned_primitive_subasset_name(&glb, 0, 0)
             .expect("skinned primitive name should resolve");
-        let asset = loader.get_asset(&skinned_name).expect("skinned primitive should load from disk");
-        let asset = asset.read().unwrap();
-        let AssetData::SkinnedMeshAssetType(mesh) = asset.get_data() else {
-            panic!("'{skinned_name}' is not a skinned mesh asset");
-        };
+        let mesh = loader.get::<DeformableMeshAsset>(&skinned_name)
+            .expect("skinned primitive should load from disk");
         assert_eq!(
             mesh.skinning.as_ref().expect("skinning data").len(),
             mesh.restpose.vp.len()
@@ -152,8 +144,8 @@ mod test {
     fn imports_baked_animations() {
         let dir = temp_workspace("animations");
         let glb = dir.join("Fox.glb");
-        let manager = AssetManager::new();
-        manager.import(GltfImporter::new(&glb)).expect("skinned glTF import should succeed");
+        let mut loader = AssetLoader::new();
+        loader.import(GltfImporter::new(&glb)).expect("skinned glTF import should succeed");
 
         let skin_name = GltfImporter::skin_subasset_name(&glb, 0, 0)
             .expect("skin name should resolve");
@@ -161,12 +153,8 @@ mod test {
         for animation_index in 0..ANIMATION_COUNT {
             let name = GltfImporter::animation_subasset_name(&glb, 0, animation_index)
                 .expect("animation name should resolve");
-            let asset = manager.get_asset(&name)
-                .unwrap_or_else(|| panic!("animation '{name}' should be imported"));
-            let asset = asset.read().unwrap();
-            let AssetData::AnimationAssetType(animation) = asset.get_data() else {
-                panic!("'{name}' is not an animation asset");
-            };
+            let animation = loader.get::<AnimationAsset>(&name)
+                .unwrap_or_else(|error| panic!("animation '{name}' should be imported: {error}"));
 
             assert_eq!(
                 animation.source,
@@ -241,25 +229,18 @@ mod test {
     fn baked_matrices_deform_the_rest_pose_plausibly() {
         let dir = temp_workspace("deform");
         let glb = dir.join("Fox.glb");
-        let manager = AssetManager::new();
-        manager.import(GltfImporter::new(&glb)).expect("skinned glTF import should succeed");
+        let mut loader = AssetLoader::new();
+        loader.import(GltfImporter::new(&glb)).expect("skinned glTF import should succeed");
 
         let skinned_name = GltfImporter::skinned_primitive_subasset_name(&glb, 0, 0)
             .expect("skinned primitive name should resolve");
         let animation_name = GltfImporter::animation_subasset_name(&glb, 0, 0)
             .expect("animation name should resolve");
 
-        let skinned = manager.get_asset(&skinned_name).expect("skinned mesh should be imported");
-        let skinned = skinned.read().unwrap();
-        let AssetData::SkinnedMeshAssetType(mesh) = skinned.get_data() else {
-            panic!("'{skinned_name}' is not a skinned mesh asset");
-        };
-
-        let animation = manager.get_asset(&animation_name).expect("animation should be imported");
-        let animation = animation.read().unwrap();
-        let AssetData::AnimationAssetType(animation) = animation.get_data() else {
-            panic!("'{animation_name}' is not an animation asset");
-        };
+        let mesh = loader.get::<DeformableMeshAsset>(&skinned_name)
+            .expect("skinned mesh should be imported");
+        let animation = loader.get::<AnimationAsset>(&animation_name)
+            .expect("animation should be imported");
         let texture = animation.tracks.iter()
             .find(|track| matches!(track, BakedTrack::Joints { .. }))
             .expect("the Fox animation must carry a joint track")

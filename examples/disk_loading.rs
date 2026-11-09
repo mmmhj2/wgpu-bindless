@@ -9,7 +9,7 @@
 use std::path::Path;
 
 use rust_renderer::asset::{
-    asset_manager::AssetManager,
+    asset_loader::AssetLoader,
     asset_store::{ImportJob, ImportManifest, ManifestEntry},
 };
 
@@ -30,13 +30,13 @@ fn main() {
     }
 
     // `import_manifest` loads fresh assets and re-imports stale/missing ones.
-    let manager = AssetManager::new();
-    let report = manager.import_manifest(manifest_path).expect("failed to import manifest");
+    let mut loader = AssetLoader::new();
+    let report = loader.import_manifest(manifest_path).expect("failed to import manifest");
     println!("manifest: loaded {} assets, re-imported {}", report.loaded, report.reimported);
 
     // Independently of any manifest, every serialized asset can be scanned and
     // loaded straight from a directory.
-    let loader = AssetManager::new();
-    let scan = loader.load_directory(Path::new("resource"));
+    let mut scan_loader = AssetLoader::new();
+    let scan = scan_loader.load_directory(Path::new("resource"));
     println!("directory scan: loaded {} assets (skipped {})", scan.loaded, scan.failed);
 }

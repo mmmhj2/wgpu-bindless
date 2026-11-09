@@ -19,7 +19,6 @@ mod test {
             upload::{GpuAssetType, GpuMorphTargets, UploadContext},
         },
     };
-    use crate::common;
 
     const WORKGROUP_SIZE: u32 = 64;
 

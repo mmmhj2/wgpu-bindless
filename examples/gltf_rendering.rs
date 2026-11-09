@@ -3,9 +3,9 @@ use std::{path::Path, sync::Arc};
 use cgmath::{InnerSpace, SquareMatrix, Transform};
 use rust_renderer::{
     asset::{
-        asset_manager::AssetManager,
+        asset_loader::AssetLoader,
         asset_store::{ImportJob, ImportManifest, ManifestEntry},
-        asset_types::AssetData::{SceneAssetType, TextureAssetType},
+        asset_types::{scene_asset::SceneAsset, texture_asset::TextureAsset},
         importer::{gltf_importer::GltfImporter, image_file_importer::ColorSpace},
     }, renderer::{
         drawable::draw_list::{DrawList, DrawableType}, orchestrator::{RenderOrchestrator, RendererConfig}, pipeline::{
@@ -30,7 +30,7 @@ struct State {
     draw_list: DrawList,
     camera: CameraPerspective,
     light: Light,
-    _asset_manager: AssetManager
+    _loader: AssetLoader
 }
 
 impl State {
@@ -108,7 +108,7 @@ impl RendererState for State {
         // Load through the import manifest: on the first run the jobs are
         // imported and persisted; later runs load the cached containers unless a
         // source file or the importer changed.
-        let asset_manager = AssetManager::new();
+        let mut loader = AssetLoader::new();
         let manifest_path = Path::new("resource/import_gltf_manifest.ff");
         let mut manifest = ImportManifest::load(manifest_path).expect("failed to load import manifest");
         if manifest.entries.is_empty() {
@@ -132,35 +132,25 @@ impl RendererState for State {
             ];
             manifest.save(manifest_path).expect("failed to save import manifest");
         }
-        asset_manager.import_manifest(manifest_path).expect("failed to import manifest");
+        loader.import_manifest(manifest_path).expect("failed to import manifest");
 
         let draw_list = {
             let scene_name = GltfImporter::scene_subasset_name(Path::new(GLTF_PATH), 0).expect("failed to resolve scene subasset name");
-            let asset = asset_manager.get_asset(&scene_name).expect("gltf scene asset should be present");
-            let asset = asset.read().expect("failed to read gltf scene asset");
-            if let SceneAssetType(scene) = asset.get_data() {
-                orchestrator
-                    .prepare_scene(&asset_manager, scene)
-                    .expect("failed to prepare the scene")
-            } else {
-                panic!("asset '{scene_name}' is not a scene asset");
-            }
+            let scene = loader.get::<SceneAsset>(&scene_name).expect("gltf scene asset should be present");
+            orchestrator
+                .prepare_scene(&loader, &scene)
+                .expect("failed to prepare the scene")
         };
 
         log::info!("Loaded {} static mesh batches.", draw_list.count(DrawableType::OpaqueStatic));
 
         let skybox_texture = {
-            let asset = asset_manager.get_asset("skybox").expect("skybox array asset should be present");
-            let asset = asset.read().expect("failed to read skybox asset");
-            if let TextureAssetType(texture) = asset.get_data() {
-                // The skybox needs a cube view, which the bindless table does not
-                // hold, so this deliberately bypasses `UploadContext` and only
-                // creates the texture.
-                create_texture(orchestrator.device(), orchestrator.queue(), "skybox", texture)
-                    .expect("failed to upload the skybox texture")
-            } else {
-                panic!("skybox asset is not a texture asset");
-            }
+            let texture = loader.get::<TextureAsset>("skybox").expect("skybox array asset should be present");
+            // The skybox needs a cube view, which the bindless table does not
+            // hold, so this deliberately bypasses `UploadContext` and only
+            // creates the texture.
+            create_texture(orchestrator.device(), orchestrator.queue(), "skybox", &texture)
+                .expect("failed to upload the skybox texture")
         };
         skybox.set_texture(orchestrator.device(), orchestrator.bindless(), skybox_texture);
 
@@ -176,7 +166,7 @@ impl RendererState for State {
             draw_list,
             camera,
             light,
-            _asset_manager: asset_manager
+            _loader: loader
         }
     }
 

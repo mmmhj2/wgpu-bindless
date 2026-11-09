@@ -3,8 +3,11 @@ mod test {
     use std::path::{Path, PathBuf};
 
     use rust_renderer::asset::{
-        asset_manager::AssetManager,
-        asset_types::{AssetData, texture_asset::{TexelData, TextureFormat}},
+        asset_loader::AssetLoader,
+        asset_types::{
+            static_mesh_asset::StaticMeshAsset,
+            texture_asset::{TexelData, TextureAsset, TextureFormat},
+        },
         importer::gltf_importer::GltfImporter,
     };
 
@@ -20,20 +23,15 @@ mod test {
         dir
     }
 
-    fn mrao_texels(manager: &AssetManager, name: &str) -> Vec<u8> {
-        let asset = manager.get_asset(name).unwrap_or_else(|| panic!("asset '{name}' not found"));
-        let asset = asset.read().expect("asset should be readable");
-        match asset.get_data() {
-            AssetData::TextureAssetType(texture) => {
-                assert_eq!(texture.format, TextureFormat::Rgba8Unorm);
-                assert_eq!(texture.width.get(), 2);
-                assert_eq!(texture.height.map(|height| height.get()), Some(2));
-                match &texture.texels {
-                    TexelData::Plain(texels) => texels.to_vec(),
-                    TexelData::Mipmapped(_) => panic!("MRAO assets use plain texel data"),
-                }
-            }
-            _ => panic!("asset '{name}' is not a texture asset"),
+    fn mrao_texels(loader: &AssetLoader, name: &str) -> Vec<u8> {
+        let texture = loader.get::<TextureAsset>(name)
+            .unwrap_or_else(|error| panic!("asset '{name}' not found: {error}"));
+        assert_eq!(texture.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(texture.width.get(), 2);
+        assert_eq!(texture.height.map(|height| height.get()), Some(2));
+        match &texture.texels {
+            TexelData::Plain(texels) => texels.to_vec(),
+            TexelData::Mipmapped(_) => panic!("MRAO assets use plain texel data"),
         }
     }
 
@@ -41,24 +39,13 @@ mod test {
     fn imports_all_supported_mrao_combinations() {
         let dir = temp_workspace("combinations");
         let gltf = dir.join("test_mrao.gltf");
-        let manager = AssetManager::new();
+        let mut manager = AssetLoader::new();
         manager.import(GltfImporter::new(&gltf)).expect("import should succeed");
 
         // Primitive order follows the five materials in the fixture.
-        let mut mesh_materials: Vec<(String, Option<String>)> = {
-            let database = manager.get_database();
-            database.iter()
-                .filter_map(|(name, asset)| {
-                    let asset = asset.read().expect("mesh asset should be readable");
-                    match asset.get_data() {
-                        AssetData::StaticMeshAssetType(mesh) => {
-                            Some((name.clone(), mesh.material.mrao_texture_name.clone()))
-                        }
-                        _ => None,
-                    }
-                })
-                .collect()
-        };
+        let mut mesh_materials: Vec<(String, Option<String>)> = manager.iter::<StaticMeshAsset>()
+            .map(|mesh| (mesh.name().to_string(), mesh.material.mrao_texture_name.clone()))
+            .collect();
         mesh_materials.sort_by(|a, b| a.0.cmp(&b.0));
 
         assert_eq!(mesh_materials.len(), 6);
@@ -117,13 +104,12 @@ mod test {
     fn deduplicates_mrao_assets_and_skips_raw_source_textures() {
         let dir = temp_workspace("dedup");
         let gltf = dir.join("test_mrao.gltf");
-        let manager = AssetManager::new();
+        let mut manager = AssetLoader::new();
         manager.import(GltfImporter::new(&gltf)).expect("import should succeed");
 
-        let database = manager.get_database();
-        let mrao_names: Vec<&str> = database.keys()
+        let mrao_names: Vec<String> = manager.iter::<TextureAsset>()
+            .map(|texture| texture.name().to_string())
             .filter(|name| name.contains(".mrao_"))
-            .map(String::as_str)
             .collect();
 
         assert_eq!(mrao_names.len(), 4, "one asset per unique MR/AO combination");
@@ -134,7 +120,7 @@ mod test {
             "test_mrao.gltf.tex_2",
         ] {
             assert!(
-                !database.contains_key(raw_texture),
+                !manager.contains(raw_texture),
                 "raw MRAO source texture '{raw_texture}' should not be imported"
             );
         }

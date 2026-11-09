@@ -8,7 +8,7 @@ mod test {
 
     use rust_renderer::{
         asset::{
-            asset_manager::AssetManager,
+            asset_loader::AssetLoader,
             asset_types::{
                 animation_asset::{MorphTarget, VertexMorphTargetAsset},
                 scene_asset::{SceneAsset, SceneNodeAsset},
@@ -98,7 +98,7 @@ mod test {
     fn shared_morph_target_is_uploaded_once() {
         let dir = temp_workspace();
         let glb = dir.join("AnimatedMorphCube.glb");
-        let assets = AssetManager::new();
+        let mut assets = AssetLoader::new();
         assets.import(GltfImporter::new(&glb)).expect("morph glTF import should succeed");
 
         let mesh_name = GltfImporter::skinned_primitive_subasset_name(&glb, 0, 0)

@@ -3,8 +3,9 @@ mod test {
     use std::path::{Path, PathBuf};
 
     use rust_renderer::asset::{
-        asset_manager::AssetManager,
+        asset_loader::AssetLoader,
         asset_store::{EnsureOutcome, ImportJob, ImportManifest, ManifestEntry},
+        asset_types::scene_asset::SceneAsset,
         importer::gltf_importer::GltfImporter,
     };
 
@@ -32,34 +33,37 @@ mod test {
 
         // First manager imports, which persists the assets to the workspace.
         {
-            let manager = AssetManager::new();
-            manager.import(GltfImporter::new(&glb)).expect("import should succeed");
+            let mut loader = AssetLoader::new();
+            loader.import(GltfImporter::new(&glb)).expect("import should succeed");
         }
 
         // A fresh manager loads everything from disk without importing.
-        let loader = AssetManager::new();
+        let mut loader = AssetLoader::new();
         let report = loader.load_directory(&dir);
         assert!(report.loaded > 0, "load_directory should find persisted assets");
         assert_eq!(report.reimported, 0, "load_directory never imports");
 
         let scene_name = GltfImporter::scene_subasset_name(&glb, 0).expect("scene name should resolve");
-        assert!(loader.get_asset(&scene_name).is_some(), "scene asset should be loaded from disk");
+        assert!(
+            loader.get::<SceneAsset>(&scene_name).is_ok(),
+            "scene asset should be loaded from disk"
+        );
     }
 
     #[test]
     fn ensure_entry_reimports_then_is_fresh() {
         let dir = temp_workspace("ensure_fresh");
         let glb = dir.join("test_two_cubes.glb");
-        let manager = AssetManager::new();
+        let mut loader = AssetLoader::new();
 
         let mut entry = ManifestEntry { job: ImportJob::gltf(&glb), outputs: Vec::new() };
 
-        assert_eq!(manager.ensure_entry(&mut entry).expect("ensure should succeed"), EnsureOutcome::Reimported);
+        assert_eq!(loader.ensure_entry(&mut entry).expect("ensure should succeed"), EnsureOutcome::Reimported);
         assert!(!entry.outputs.is_empty(), "re-import should record outputs");
         assert!(entry.outputs.iter().all(|p| p.exists()));
 
         let outputs = entry.outputs.clone();
-        assert_eq!(manager.ensure_entry(&mut entry).expect("ensure should succeed"), EnsureOutcome::Fresh);
+        assert_eq!(loader.ensure_entry(&mut entry).expect("ensure should succeed"), EnsureOutcome::Fresh);
         assert_eq!(entry.outputs, outputs, "a fresh entry keeps the same outputs");
     }
 
@@ -67,13 +71,13 @@ mod test {
     fn ensure_entry_reimports_when_output_missing() {
         let dir = temp_workspace("ensure_missing");
         let glb = dir.join("test_two_cubes.glb");
-        let manager = AssetManager::new();
+        let mut loader = AssetLoader::new();
 
         let mut entry = ManifestEntry { job: ImportJob::gltf(&glb), outputs: Vec::new() };
-        assert_eq!(manager.ensure_entry(&mut entry).expect("ensure should succeed"), EnsureOutcome::Reimported);
+        assert_eq!(loader.ensure_entry(&mut entry).expect("ensure should succeed"), EnsureOutcome::Reimported);
 
         std::fs::remove_file(&entry.outputs[0]).unwrap();
-        assert_eq!(manager.ensure_entry(&mut entry).expect("ensure should succeed"), EnsureOutcome::Reimported);
+        assert_eq!(loader.ensure_entry(&mut entry).expect("ensure should succeed"), EnsureOutcome::Reimported);
         assert!(entry.outputs.iter().all(|p| p.exists()), "missing output should be regenerated");
     }
 
@@ -88,7 +92,8 @@ mod test {
         }.save(&manifest_path).expect("manifest save should succeed");
 
         // First run re-imports and writes the produced outputs back to disk.
-        let first = AssetManager::new().import_manifest(&manifest_path).expect("manifest import should succeed");
+        let mut first_loader = AssetLoader::new();
+        let first = first_loader.import_manifest(&manifest_path).expect("manifest import should succeed");
         assert!(first.reimported > 0);
         assert_eq!(first.loaded, 0);
 
@@ -96,7 +101,8 @@ mod test {
         assert!(!reloaded.entries[0].outputs.is_empty(), "manifest should persist outputs");
 
         // Second run finds everything fresh and only loads.
-        let second = AssetManager::new().import_manifest(&manifest_path).expect("manifest import should succeed");
+        let mut second_loader = AssetLoader::new();
+        let second = second_loader.import_manifest(&manifest_path).expect("manifest import should succeed");
         assert_eq!(second.reimported, 0);
         assert!(second.loaded > 0);
     }
@@ -106,14 +112,14 @@ mod test {
         let dir = temp_workspace("load_dir_corrupt");
         let glb = dir.join("test_two_cubes.glb");
         {
-            let manager = AssetManager::new();
-            manager.import(GltfImporter::new(&glb)).expect("import should succeed");
+            let mut loader = AssetLoader::new();
+            loader.import(GltfImporter::new(&glb)).expect("import should succeed");
         }
 
         // A leftover pre-container (or otherwise corrupt) asset must not abort the scan.
         std::fs::write(dir.join("legacy.asset"), b"not a zip container").unwrap();
 
-        let loader = AssetManager::new();
+        let mut loader = AssetLoader::new();
         let report = loader.load_directory(&dir);
         assert!(report.loaded > 0, "valid assets should still load");
         assert_eq!(report.failed, 1, "the corrupt file should be reported, not fatal");

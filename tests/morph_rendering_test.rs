@@ -11,8 +11,8 @@ mod test {
 
     use rust_renderer::{
         asset::{
-            asset_manager::AssetManager,
-            asset_types::{vertex::VertexBufferPosition, AssetData},
+            asset_loader::AssetLoader,
+            asset_types::{vertex::VertexBufferPosition, scene_asset::SceneAsset},
             importer::gltf_importer::GltfImporter,
         },
         renderer::{
@@ -123,7 +123,7 @@ mod test {
     fn morph_rendering_test() {
         let dir = temp_workspace();
         let glb = dir.join("AnimatedMorphCube.glb");
-        let assets = AssetManager::new();
+        let mut assets = AssetLoader::new();
         assets.import(GltfImporter::new(&glb)).expect("morph glTF import should succeed");
 
         let (gpu, mut bindless, compute) = setup();
@@ -131,16 +131,12 @@ mod test {
         let mut draw_list = {
             let scene_name = GltfImporter::scene_subasset_name(&glb, 0)
                 .expect("scene name should resolve");
-            let asset = assets.get_asset(&scene_name).expect("scene asset should be present");
-            let asset = asset.read().expect("failed to read scene asset");
-            let AssetData::SceneAssetType(scene) = asset.get_data() else {
-                panic!("asset '{scene_name}' is not a scene asset");
-            };
+            let scene = assets.get::<SceneAsset>(&scene_name).expect("scene asset should be present");
             let mut ctx = SceneUploadContext::new(
                 UploadContext::new(gpu.device(), gpu.queue(), &mut bindless),
                 &assets,
             );
-            store.prepare_scene(&mut ctx, scene).expect("scene preparation should succeed")
+            store.prepare_scene(&mut ctx, &scene).expect("scene preparation should succeed")
         };
 
         assert_eq!(
