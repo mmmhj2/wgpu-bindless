@@ -1,6 +1,33 @@
 use std::{num::NonZero, path::PathBuf};
 
-use crate::asset::importer::vertex_reconditioner::ReconditionerError;
+use crate::asset::importer::{ColorSpace, vertex_reconditioner::ReconditionerError};
+
+
+/// The color space a decoded glTF image can actually be stored in.
+///
+/// Only the 8-bit RGBA formats have an sRGB renderer format. Other formats with
+/// an sRGB request degrades to [`ColorSpace::Linear`].
+/// 
+/// The asset identity is normalized through this function before it is named.
+pub(super) fn resolve_color_space(
+    requested: ColorSpace,
+    format: gltf::image::Format,
+) -> ColorSpace {
+    match requested {
+        ColorSpace::Srgb if supports_srgb(format) => ColorSpace::Srgb,
+        _ => ColorSpace::Linear,
+    }
+}
+
+/// Whether a decoded glTF image format maps to an sRGB texture format.
+///
+/// `R8G8B8` is widened to RGBA8 on import, so it keeps the sRGB option.
+fn supports_srgb(format: gltf::image::Format) -> bool {
+    matches!(
+        format,
+        gltf::image::Format::R8G8B8 | gltf::image::Format::R8G8B8A8
+    )
+}
 
 
 /// Errors produced while building a texture from glTF images.
@@ -54,6 +81,18 @@ pub enum GltfImportError {
     #[error("skinned primitive is missing JOINTS_0 / WEIGHTS_0")]
     MissingSkinningAttributes,
 
+    #[error("primitive has {actual} skinning attributes but {expected} vertices")]
+    SkinningCountMismatch {
+        expected: usize,
+        actual: usize,
+    },
+
+    #[error("skin {skin} references joint node {joint}, which is not part of its scene")]
+    SkinJointOutsideScene {
+        skin: usize,
+        joint: usize,
+    },
+
     #[error("morph target {target} of mesh '{mesh}' has {actual} {attribute} deltas, but the mesh has {expected} vertices")]
     MorphTargetCountMismatch {
         mesh: String,
@@ -74,6 +113,42 @@ pub enum GltfImportError {
 
     #[error("the glTF file has a unsupported feature enabled: {0}")]
     UnsupportedFeature(&'static str)
+}
+
+
+/// A degradation applied while planning.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(super) enum ImportDegradationError {
+    #[error("mesh {mesh} is placed on several skins. it is bound to skin {bound} and {ignored:?} are ignored")]
+    MultipleSkinsForMesh { mesh: usize, bound: usize, ignored: Vec<usize> },
+    #[error("skin {skin} is used by several nodes. baked joint matrices are relative to node {node}")]
+    SkinUsedByMultipleNodes { skin: usize, node: usize },
+    #[error("skin {skin} is used from several scenes, but only scene {scene} owns its node arena")]
+    SkinUsedAcrossScenes { skin: usize, scene: usize },
+    #[error("node {node} places mesh {mesh} with skin {node_skin}, but the mesh is bound to skin {bound}")]
+    NodeSkinDiffersFromMeshBinding { node: usize, mesh: usize, node_skin: usize, bound: usize },
+    #[error("morph mesh {mesh} is also placed on a skinless node; that placement reuses the skinned deformable asset and follows skeletal animation")]
+    SkinlessPlacementFollowsSkin { mesh: usize },
+    #[error("node {node} overrides the morph weights of mesh {mesh}. the override is ignored and `mesh.weights` is used as the base shape")]
+    NodeWeightOverride { mesh: usize, node: usize },
+    #[error("primitive {mesh}:{primitive} has {declared} morph targets, and only the first {imported} will be imported")]
+    MorphTargetsTruncated { mesh: usize, primitive: usize, declared: usize, imported: usize },
+    #[error("mesh {mesh} has {actual} base morph weights but {expected} targets were imported, and the weights will be padded with zero")]
+    MorphBaseWeightCountMismatch { mesh: usize, expected: usize, actual: usize },
+    #[error("material {material:?} uses different TEXCOORD sets for metallic-roughness and occlusion, and occlusion will be ignored")]
+    OcclusionTexCoordMismatch { material: Option<usize> },
+    #[error("animation {animation} drives skin {skin}, which is not imported; its joint track is skipped")]
+    AnimationSkinNotImported { animation: usize, skin: usize },
+    #[error("animation {animation} drives several skins {ignored:?}, and only skin {baked} will be baked")]
+    AnimationDrivesMultipleSkins { animation: usize, baked: usize, ignored: Vec<usize> },
+    #[error("animation {animation} is not reachable from any scene and its clip will be scoped to scene 0")]
+    AnimationScopedToSceneZero { animation: usize },
+    #[error("animation {animation} animates morph weights of node {node}, which has no mesh, and the channel will be ignored")]
+    AnimationWeightNodeWithoutMesh { animation: usize, node: usize },
+    #[error("animation {animation} drives morph weights of mesh {mesh} from several nodes, and only the first channel will be baked")]
+    AnimationRepeatedWeightChannel { animation: usize, mesh: usize },
+    #[error("animation {animation} produced no usable track")]
+    AnimationWithoutTrack { animation: usize },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

@@ -10,7 +10,7 @@
 //! to) node transforms. Those channels are baked into a separate weight texture
 //! with the same frame count, so both tracks of one clip stay in sync.
 
-use std::{collections::{HashMap, HashSet}, num::NonZero};
+use std::num::NonZero;
 
 use cgmath::{InnerSpace, Matrix4, Quaternion, SquareMatrix, Vector3};
 
@@ -20,7 +20,6 @@ use crate::asset::asset_types::{
 };
 
 use super::common::GltfImportError;
-use super::scene::SkinUsage;
 
 /// Rate at which animation frames are baked.
 pub(super) const BAKE_FPS: f32 = 30.0;
@@ -28,16 +27,6 @@ pub(super) const BAKE_FPS: f32 = 30.0;
 /// Upper bound on baked frames, so a malformed animation cannot allocate an
 /// enormous texture.
 const MAX_FRAMES: u32 = 4096;
-
-/// Import source identifier of one glTF animation inside one glTF scene.
-///
-/// Every track of one glTF animation belongs to the same [`AnimationAsset`], and
-/// this string is that asset's clip identity.
-///
-/// [`AnimationAsset`]: crate::asset::asset_types::animation_asset::AnimationAsset
-pub(super) fn clip_source(scene: usize, animation: usize) -> String {
-    format!("scene{scene}/anim{animation}")
-}
 
 /// Longest input time among *all* channels of an animation, in seconds.
 ///
@@ -90,101 +79,6 @@ pub(super) fn split_weights(flat: &[f32], target_count: usize) -> Vec<Vec<f32>> 
         );
     }
     flat.chunks_exact(target_count).map(<[f32]>::to_vec).collect()
-}
-
-/// One mesh whose morph weights an animation drives.
-pub(super) struct MorphWeightTrack<'a> {
-    /// Index of the glTF mesh the weights channel targets.
-    pub mesh: usize,
-    /// The weights channel; every morph primitive of `mesh` is baked from it.
-    pub channel: gltf::animation::Channel<'a>,
-}
-
-/// What one glTF animation drives.
-#[derive(Default)]
-pub(super) struct AnimationClassification<'a> {
-    /// Skin whose joints the transform channels animate.
-    pub skin: Option<usize>,
-    /// Meshes with an animated weights channel, deduplicated, first-seen order.
-    pub morph_tracks: Vec<MorphWeightTrack<'a>>,
-    /// Scene the animation is scoped to, used to build the clip `source`.
-    pub scene: Option<usize>,
-}
-
-/// Decide what a glTF animation drives.
-///
-/// Transform channels bind the animation to the first skin that owns one of the
-/// animated nodes; weights channels bind it to the mesh of the animated node.
-/// A weights-only animation therefore gets no skin, but still produces assets.
-pub(super) fn classify_animation<'a>(
-    animation: &gltf::Animation<'a>,
-    document: &gltf::Document,
-    skin_usage: &HashMap<usize, SkinUsage>,
-) -> AnimationClassification<'a> {
-    let mut animated_nodes = HashSet::new();
-    let mut morph_tracks: Vec<MorphWeightTrack<'a>> = Vec::new();
-    let mut morph_meshes = HashSet::new();
-
-    for channel in animation.channels() {
-        // glTF channels always target a node; `Target::node` panics otherwise.
-        let node = channel.target().node();
-        if !matches!(channel.target().property(), gltf::animation::Property::MorphTargetWeights) {
-            animated_nodes.insert(node.index());
-            continue;
-        }
-
-        let Some(mesh) = node.mesh() else {
-            log::warn!(
-                "Animation '{}' animates morph weights of node {} which has no mesh; the channel is ignored.",
-                animation.name().unwrap_or("<unnamed>"),
-                node.index()
-            );
-            continue;
-        };
-        if !morph_meshes.insert(mesh.index()) {
-            log::warn!(
-                "Animation '{}' drives morph weights of mesh {} from several nodes; only the first channel is baked.",
-                animation.name().unwrap_or("<unnamed>"),
-                mesh.index()
-            );
-            continue;
-        }
-
-        morph_tracks.push(MorphWeightTrack { mesh: mesh.index(), channel });
-    }
-
-    // A glTF animation may drive joints of more than one skin.
-    // Issue a warning and degrade gracefully.
-    let animated_skins: Vec<usize> = if animated_nodes.is_empty() {
-        Vec::new()
-    } else {
-        document
-            .skins()
-            .filter(|skin| skin.joints().any(|joint| animated_nodes.contains(&joint.index())))
-            .map(|skin| skin.index())
-            .collect()
-    };
-    if animated_skins.len() > 1 {
-        log::warn!(
-            "Animation '{}' drives {} skins ({animated_skins:?}); only skin {} is baked, the rest stay unanimated.",
-            animation.name().unwrap_or("<unnamed>"),
-            animated_skins.len(),
-            animated_skins[0]
-        );
-    }
-    let skin = animated_skins.first().copied();
-
-    // Both tracks of one animation must end up with the same `source`, so the
-    // scene is resolved once: from the skin when there is one, otherwise from
-    // the node that carries the morph weights.
-    let scene = skin
-        .and_then(|skin| skin_usage.get(&skin).map(|usage| usage.scene))
-        .or_else(|| {
-            morph_tracks.first()
-                .and_then(|track| super::scene::scene_of_node(document, track.channel.target().node().index()))
-        });
-
-    AnimationClassification { skin, morph_tracks, scene }
 }
 
 /// Local rest transform of one node, in TRS form.
@@ -708,37 +602,6 @@ mod test {
         // A trailing partial keyframe is dropped instead of panicking.
         assert_eq!(split_weights(&[1.0, 2.0, 3.0], 2), vec![vec![1.0, 2.0]]);
         assert!(split_weights(&flat, 0).is_empty());
-    }
-
-    #[test]
-    fn classifies_morph_only_and_skeletal_animations() {
-        // The cube is driven purely by morph weights: no skin, one morph mesh.
-        let (document, buffers, _) = gltf::import("resource/AnimatedMorphCube.glb")
-            .expect("the morph cube should load");
-        let animation = document.animations().next().expect("the cube has one animation");
-        let classification = classify_animation(&animation, &document, &HashMap::new());
-        assert_eq!(classification.skin, None, "weights-only animations drive no skin");
-        assert_eq!(
-            classification.morph_tracks.iter().map(|track| track.mesh).collect::<Vec<_>>(),
-            vec![0]
-        );
-        assert_eq!(classification.scene, Some(0));
-        assert!(animation_duration(&animation, &buffers) > 0.0);
-
-        // The fox is driven purely by transforms: one skin, no morph track.
-        let (document, buffers, _) = gltf::import("resource/Fox.glb")
-            .expect("the fox should load");
-        let skin_usage = crate::asset::importer::gltf_importer::GltfImporter::resolve_skin_usage(&document);
-        assert!(document.animations().count() > 0, "the fox has baked animations");
-        for animation in document.animations() {
-            let classification = classify_animation(&animation, &document, &skin_usage);
-            assert_eq!(classification.skin, Some(0), "the fox has a single skin");
-            assert!(
-                classification.morph_tracks.is_empty(),
-                "the fox has no morph targets"
-            );
-            assert!(animation_duration(&animation, &buffers) > 0.0);
-        }
     }
 
     #[test]

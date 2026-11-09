@@ -1,7 +1,11 @@
-//! Primitive import: geometry streams, skinning attributes and material slots.
+//! Primitive execution: geometry streams, skinning attributes and material slots.
+//!
+//! Every decision (which variants exist, which textures a material binds, how
+//! many morph targets are imported) is made by [`super::plan::ImportPlan`]. This
+//! module only reads the glTF data and builds the assets the plan asks for.
 
 use crate::asset::asset_types::{
-    animation_asset::{MorphTarget, VertexMorphTargetAsset, MAX_MORPH_TARGETS},
+    animation_asset::{MorphTarget, VertexMorphTargetAsset},
     deformable_mesh_asset::DeformableMeshAsset,
     static_mesh_asset::{StaticMeshAsset, StaticMeshMaterial},
     vertex::{VertexBufferOthers, VertexBufferPosition, VertexBufferSkinning},
@@ -9,466 +13,287 @@ use crate::asset::asset_types::{
 use crate::asset::importer::vertex_reconditioner::{NormalRecalculator, TangentRecalculator};
 
 use super::common::GltfImportError;
-use super::importer::GltfImporter;
-use super::naming::SubAssetType;
-use super::texture::MraoKey;
+use super::plan::{PlannedMaterial, PlannedMorphTarget, SkinAttributes};
 
 /// glTF attribute names of the morph target slots, in layout order.
 const MORPH_ATTRIBUTE_NAMES: [&str; MorphTarget::CHANNEL_COUNT] =
     ["POSITION", "NORMAL", "TANGENT", "TEXCOORD_0", "COLOR_0"];
 
-impl GltfImporter {
-    /// Whether a primitive carries the skinning attributes the compute shader
-    /// consumes.
-    pub(super) fn has_skinning_attributes(primitive: &gltf::Primitive) -> bool {
-        let mut joints = false;
-        let mut weights = false;
-        for (semantic, _) in primitive.attributes() {
-            match semantic {
-                gltf::Semantic::Joints(0) => joints = true,
-                gltf::Semantic::Weights(0) => weights = true,
-                _ => {}
-            }
+fn construct_position_buffer(
+    primitive: &gltf::Primitive,
+    buffers: &[gltf::buffer::Data],
+) -> Vec<VertexBufferPosition> {
+    let mut position_buffer: Vec<VertexBufferPosition> = Vec::new();
+
+    let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
+    if let Some(iter) = reader.read_positions() {
+        for vertex_position in iter {
+            position_buffer.push(VertexBufferPosition { position: vertex_position });
         }
-        joints && weights
     }
 
-    /// Whether a primitive has any morph target.
-    pub(super) fn has_morph_targets(primitive: &gltf::Primitive) -> bool {
-        primitive.morph_targets().len() > 0
-    }
+    position_buffer
+}
 
-    fn construct_position_buffer (
-        primitive: &gltf::Primitive,
-        buffers: &[gltf::buffer::Data]
-    ) -> Vec<VertexBufferPosition> {
-        let mut position_buffer: Vec<VertexBufferPosition> = Vec::new();
+/// Build the non-position vertex stream.
+///
+/// Returns `(attributes, needs_normals, needs_tangents)`: missing normals and
+/// tangents are recomputed by the importer afterwards, normals first.
+fn construct_attribute_buffer(
+    primitive: &gltf::Primitive,
+    buffers: &[gltf::buffer::Data],
+    vertices: usize,
+) -> (Vec<VertexBufferOthers>, bool, bool) {
+    let mut attribute_buffer = Vec::new();
+    attribute_buffer.resize(
+        vertices,
+        VertexBufferOthers { color: [1.0, 1.0, 1.0, 1.0], normal: [0.0, 0.0, 0.0], tangent: [0.0, 0.0, 0.0, 1.0], uv0: [0.0, 0.0] }
+    );
 
-        let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
-        if let Some(iter) = reader.read_positions() {
-           for vertex_position in iter {
-               position_buffer.push(VertexBufferPosition { position: vertex_position });
-           }
-       }
-
-        position_buffer
-    }
-
-    /// Build the non-position vertex stream.
-    ///
-    /// Returns `(attributes, needs_normals, needs_tangents)`: missing normals and
-    /// tangents are recomputed by the importer afterwards, normals first.
-    fn construct_attribute_buffer (
-        primitive: &gltf::Primitive,
-        buffers: &[gltf::buffer::Data],
-        vertices: usize
-    ) -> (Vec<VertexBufferOthers>, bool, bool) {
-        let mut attribute_buffer = Vec::new();
-        attribute_buffer.resize(
-            vertices,
-            VertexBufferOthers { color: [1.0, 1.0, 1.0, 1.0], normal: [0.0, 0.0, 0.0], tangent: [0.0, 0.0, 0.0, 1.0], uv0: [0.0, 0.0] }
-        );
-
-        let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
-        if let Some(iter) = reader.read_colors(0) {
-            for (i, c) in iter.into_rgba_f32().enumerate() {
-                attribute_buffer[i].color = c;
-            }
-        } else {
-            log::warn!("Imported mesh does not have vertex color, or the vertex color is not located at set 0.")
+    let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
+    if let Some(iter) = reader.read_colors(0) {
+        for (i, c) in iter.into_rgba_f32().enumerate() {
+            attribute_buffer[i].color = c;
         }
+    } else {
+        log::warn!("Imported mesh does not have vertex color, or the vertex color is not located at set 0.")
+    }
 
-        let needs_normals = match reader.read_normals() {
-            Some(iter) => {
-                for (i, n) in iter.enumerate() {
-                    attribute_buffer[i].normal = n;
-                }
-                false
+    let needs_normals = match reader.read_normals() {
+        Some(iter) => {
+            for (i, n) in iter.enumerate() {
+                attribute_buffer[i].normal = n;
             }
-            None => {
-                log::warn!("Imported mesh does not have vertex normal. It will be recalculated from the triangle winding.");
-                true
+            false
+        }
+        None => {
+            log::warn!("Imported mesh does not have vertex normal. It will be recalculated from the triangle winding.");
+            true
+        }
+    };
+
+    if let Some(iter) = reader.read_tex_coords(0) {
+        for (i, uv) in iter.into_f32().enumerate() {
+            attribute_buffer[i].uv0 = uv;
+        }
+    } else {
+        log::warn!("Imported mesh does not have texture coordinate, or the texcoord is not located at set 0.")
+    }
+
+    let needs_tangents = match reader.read_tangents() {
+        Some(iter) => {
+            for (i, n) in iter.enumerate() {
+                attribute_buffer[i].tangent = n;
             }
+            false
+        }
+        None => {
+            log::info!("Imported mesh does not vertex have tangent. It will be automatically calculated on upload.");
+            true
+        }
+    };
+
+    (attribute_buffer, needs_normals, needs_tangents)
+}
+
+fn construct_index_buffer(
+    primitive: &gltf::Primitive,
+    buffers: &[gltf::buffer::Data],
+) -> Option<Vec<u32>> {
+    let mut indices = Vec::new();
+
+    let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
+    let iter = reader.read_indices()?;
+    for i in iter.into_u32() {
+        indices.push(i);
+    }
+
+    Some(indices)
+}
+
+/// Import a primitive as a [`StaticMeshAsset`].
+///
+/// The material slots come from the plan; this function never inspects the glTF
+/// material.
+pub(super) fn build_static_primitive(
+    primitive: &gltf::Primitive,
+    buffers: &[gltf::buffer::Data],
+    material: &PlannedMaterial,
+) -> Result<StaticMeshAsset, GltfImportError> {
+    let position_buffer = construct_position_buffer(primitive, buffers);
+    let (attribute_buffer, calculate_normal, calculate_tangent) =
+        construct_attribute_buffer(primitive, buffers, position_buffer.len());
+    let index_buffer = construct_index_buffer(primitive, buffers);
+    let vertex_draw_count = match index_buffer.as_ref() {
+        Some(b) => b.len(),
+        None => position_buffer.len(),
+    } as u32;
+
+    let mut ret = StaticMeshAsset {
+        vp: position_buffer,
+        va: attribute_buffer,
+        vi: index_buffer,
+        material: StaticMeshMaterial {
+            diffuse_texture_name: material.diffuse.as_ref().map(|asset| asset.name.clone()),
+            normal_texture_name: material.normal.as_ref().map(|asset| asset.name.clone()),
+            mrao_texture_name: material.mrao.as_ref().map(|asset| asset.name.clone()),
+        },
+        vertex_draw_count,
+        vertex_color_scale: [1.0; 4],
+    };
+
+    // Normals must exist before tangents: the tangent solver orthogonalizes
+    // against the vertex normal.
+    if calculate_normal {
+        ret.recalculate_normals()?;
+    }
+    if calculate_tangent {
+        ret.recalculate_tangents()?;
+    }
+
+    // Finalize vertex data (e.g. vertex color scaling) for zero-copy upload.
+    ret.recondition();
+
+    Ok(ret)
+}
+
+/// Import the morph targets of one primitive as a [`VertexMorphTargetAsset`].
+///
+/// `mesh_name` is the name of the [`DeformableMeshAsset`] the targets belong to;
+/// the target count and the padded base weights come from the plan.
+pub(super) fn build_morph_targets(
+    primitive: &gltf::Primitive,
+    buffers: &[gltf::buffer::Data],
+    mesh_name: &str,
+    planned: &PlannedMorphTarget,
+) -> Result<VertexMorphTargetAsset, GltfImportError> {
+    let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
+    let vertex_count = reader.read_positions().map_or(0, Iterator::count);
+
+    let mut targets = Vec::with_capacity(planned.target_count);
+    for (index, (positions, normals, tangents)) in reader
+        .read_morph_targets()
+        .enumerate()
+        .take(planned.target_count)
+    {
+        let target = MorphTarget {
+            position: positions.map(Iterator::collect),
+            normal: normals.map(Iterator::collect),
+            tangent: tangents.map(Iterator::collect),
+            // TODO: support more morph targets
+            texcoord0: None,
+            color0: None,
         };
 
-        if let Some(iter) = reader.read_tex_coords(0) {
-            for (i, uv) in iter.into_f32().enumerate() {
-                attribute_buffer[i].uv0 = uv;
+        for (channel, attribute) in MORPH_ATTRIBUTE_NAMES.iter().enumerate() {
+            let Some(actual) = target.attribute_vertex_count(channel) else { continue };
+            if actual != vertex_count {
+                return Err(GltfImportError::MorphTargetCountMismatch {
+                    mesh: mesh_name.to_string(),
+                    target: index,
+                    attribute,
+                    expected: vertex_count,
+                    actual,
+                });
             }
-        } else {
-            log::warn!("Imported mesh does not have texture coordinate, or the texcoord is not located at set 0.")
         }
 
-        let needs_tangents = match reader.read_tangents() {
-            Some(iter) => {
-                for (i, n) in iter.enumerate() {
-                    attribute_buffer[i].tangent = n;
-                }
-                false
-            }
-            None => {
-                log::info!("Imported mesh does not vertex have tangent. It will be automatically calculated on upload.");
-                true
-            }
-        };
-
-        (attribute_buffer, needs_normals, needs_tangents)
+        targets.push(target);
     }
 
-    fn construct_index_buffer (
-        primitive: &gltf::Primitive,
-        buffers: &[gltf::buffer::Data]
-    ) -> Option<Vec<u32>> {
-        let mut indices = Vec::new();
+    Ok(VertexMorphTargetAsset {
+        mesh: mesh_name.to_string(),
+        targets,
+        default_weights: planned.base_weights.clone(),
+    })
+}
 
-        let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
-        let iter = reader.read_indices()?;
-        for i in iter.into_u32() {
-            indices.push(i);
-        }
+/// Import a primitive as a [`DeformableMeshAsset`].
+///
+/// The rest pose is built once by the caller and reused by the static variant
+/// when both are planned. `skin` / `morph_target` are the planned subasset names.
+///
+/// A primitive with morph targets but no `JOINTS_0` / `WEIGHTS_0` produces
+/// `skinning: None`. Such a mesh is only ever driven by the morph stage, so it
+/// does not carry a skinning stream at all.
+pub(super) fn build_deformable_primitive(
+    primitive: &gltf::Primitive,
+    buffers: &[gltf::buffer::Data],
+    skin: Option<&str>,
+    morph_target: Option<&str>,
+    attributes: SkinAttributes,
+    restpose: StaticMeshAsset,
+) -> Result<DeformableMeshAsset, GltfImportError> {
+    let skinning = match attributes {
+        SkinAttributes::Complete => {
+            let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
+            let joints = reader.read_joints(0)
+                .map(|joints| joints.into_u16().collect::<Vec<[u16; 4]>>())
+                .ok_or(GltfImportError::MissingSkinningAttributes)?;
+            let weights = reader.read_weights(0)
+                .map(|weights| weights.into_f32().collect::<Vec<[f32; 4]>>())
+                .ok_or(GltfImportError::MissingSkinningAttributes)?;
 
-        Some(indices)
-    }
-
-    pub(crate) fn import_from_gltf_primitive(
-        importer: &mut GltfImporter,
-        primitive: &gltf::Primitive,
-        buffers: &[gltf::buffer::Data]
-    ) -> Result<StaticMeshAsset, GltfImportError> {
-        let position_buffer = Self::construct_position_buffer(primitive, buffers);
-        let (attribute_buffer, calculate_normal, calculate_tangent) = Self::construct_attribute_buffer(primitive, buffers, position_buffer.len());
-        let index_buffer = Self::construct_index_buffer(primitive, buffers);
-        let vertex_draw_count = match index_buffer.as_ref() {
-            Some(b) => b.len(),
-            None => position_buffer.len()
-        } as u32;
-
-        let mut ret = StaticMeshAsset {
-            vp: position_buffer,
-            va: attribute_buffer,
-            vi: index_buffer,
-            material: StaticMeshMaterial {
-                diffuse_texture_name: None,
-                normal_texture_name: None,
-                mrao_texture_name: None
-            },
-            vertex_draw_count,
-            vertex_color_scale: [1.0; 4]
-        };
-
-        // Process the materials
-        let material = primitive.material();
-        Self::warn_unsupported_material_factors(importer, &material);
-        let pbr_material = material.pbr_metallic_roughness();
-
-        ret.material.diffuse_texture_name = if let Some(base_color_texture) = pbr_material.base_color_texture() {
-            let texture_name = GltfImporter::generate_subasset_name(
-                &importer.path,
-                SubAssetType::Texture(base_color_texture.texture().index())
-            )?.into_string().map_err(|_| GltfImportError::InvalidSubresourceName(importer.path.to_path_buf()))?;
-            importer.color_textures.insert(base_color_texture.texture().index());
-            Some(texture_name)
-        } else {
-            None
-        };
-
-        ret.material.normal_texture_name = if let Some(normal_texture) = material.normal_texture() {
-            let texture_name = GltfImporter::generate_subasset_name(
-                &importer.path,
-                SubAssetType::Texture(normal_texture.texture().index())
-            )?.into_string().map_err(|_| GltfImportError::InvalidSubresourceName(importer.path.to_path_buf()))?;
-            importer.normal_textures.insert(normal_texture.texture().index());
-            Some(texture_name)
-        } else {
-            None
-        };
-
-        let mr_texture = pbr_material.metallic_roughness_texture()
-            .map(|info| (info.texture().index(), info.tex_coord()));
-        let ao_texture = material.occlusion_texture()
-            .map(|info| (info.texture().index(), info.tex_coord()));
-
-        for (label, tex_coord) in [
-            ("metallic-roughness", mr_texture.map(|(_, tex_coord)| tex_coord)),
-            ("occlusion", ao_texture.map(|(_, tex_coord)| tex_coord)),
-        ] {
-            if let Some(tex_coord) = tex_coord {
-                if tex_coord != 0 {
-                    log::warn!(
-                        "{} texture uses TEXCOORD_{}; the renderer only supports TEXCOORD_0",
-                        label,
-                        tex_coord
-                    );
-                }
-            }
-        }
-
-        let (mr_index, ao_index) = match (mr_texture, ao_texture) {
-            (Some((mr_index, mr_tex_coord)), Some((ao_index, ao_tex_coord))) => {
-                if mr_tex_coord == ao_tex_coord {
-                    (Some(mr_index), Some(ao_index))
-                } else {
-                    log::warn!(
-                        "metallic-roughness and occlusion textures use different TEXCOORD sets; occlusion will be ignored"
-                    );
-                    (Some(mr_index), None)
-                }
-            }
-            (Some((mr_index, _)), None) => (Some(mr_index), None),
-            (None, Some((ao_index, _))) => (None, Some(ao_index)),
-            (None, None) => (None, None),
-        };
-
-        if mr_index.is_some() || ao_index.is_some() {
-            let key = MraoKey { mr: mr_index, ao: ao_index };
-            importer.mrao_requests.insert(key);
-            ret.material.mrao_texture_name = Some(
-                GltfImporter::generate_subasset_name(
-                    &importer.path,
-                    SubAssetType::MraoTexture(key)
-                )?.into_string().map_err(|_| GltfImportError::InvalidSubresourceName(importer.path.to_path_buf()))?
-            );
-        }
-
-        // Normals must exist before tangents: the tangent solver orthogonalizes
-        // against the vertex normal.
-        if calculate_normal {
-            ret.recalculate_normals()?;
-        }
-        if calculate_tangent {
-            ret.recalculate_tangents()?;
-        }
-
-        // Finalize vertex data (e.g. vertex color scaling) for zero-copy upload.
-        ret.recondition();
-
-        Ok(ret)
-    }
-
-    /// Import the morph targets of one primitive as a [`VertexMorphTargetAsset`].
-    ///
-    /// `mesh_name` is the name of the [`DeformableMeshAsset`] the targets belong to.
-    pub(crate) fn import_morph_targets(
-        primitive: &gltf::Primitive,
-        buffers: &[gltf::buffer::Data],
-        mesh_name: String,
-        default_weights: Option<&[f32]>,
-    ) -> Result<VertexMorphTargetAsset, GltfImportError> {
-        let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
-        let vertex_count = reader.read_positions().map_or(0, Iterator::count);
-
-        let declared_count = reader.read_morph_targets().len();
-        if declared_count > MAX_MORPH_TARGETS {
-            log::warn!(
-                "Mesh {mesh_name} has {declared_count} morph targets; only the first {MAX_MORPH_TARGETS} are imported."
-            );
-        }
-
-        let mut targets = Vec::with_capacity(declared_count.min(MAX_MORPH_TARGETS));
-        for (index, (positions, normals, tangents)) in reader
-            .read_morph_targets()
-            .enumerate()
-            .take(MAX_MORPH_TARGETS)
-        {
-            let target = MorphTarget {
-                position: positions.map(Iterator::collect),
-                normal: normals.map(Iterator::collect),
-                tangent: tangents.map(Iterator::collect),
-                // TODO: support more morph targets
-                texcoord0: None,
-                color0: None,
-            };
-
-            for (channel, attribute) in MORPH_ATTRIBUTE_NAMES.iter().enumerate() {
-                let Some(actual) = target.attribute_vertex_count(channel) else { continue };
-                if actual != vertex_count {
-                    return Err(GltfImportError::MorphTargetCountMismatch {
-                        mesh: mesh_name,
-                        target: index,
-                        attribute,
-                        expected: vertex_count,
-                        actual,
-                    });
-                }
+            if joints.len() != weights.len() || joints.len() != restpose.vp.len() {
+                return Err(GltfImportError::SkinningCountMismatch {
+                    expected: restpose.vp.len(),
+                    actual: joints.len(),
+                });
             }
 
-            targets.push(target);
+            Some(
+                joints
+                    .iter()
+                    .zip(weights.iter())
+                    .map(|(indices, weights)| normalize_skinning_weights(indices, weights))
+                    .collect(),
+            )
         }
+        // Morph-only primitive: it has nothing that could skin it.
+        SkinAttributes::None => None,
+        // One of JOINTS_0 / WEIGHTS_0 without the other cannot be skinned.
+        SkinAttributes::Partial => return Err(GltfImportError::MissingSkinningAttributes),
+    };
 
-        // `mesh.weights` is the static base shape; the number of weights must
-        // match the number of targets that were actually imported.
-        let default_weights = default_weights.map(|weights| {
-            if weights.len() != targets.len() {
-                log::warn!(
-                    "mesh.weights of {mesh_name} has {} entries but {} morph targets were imported; the base weights are padded with zero.",
-                    weights.len(),
-                    targets.len()
-                );
-            }
-            let mut weights = weights.to_vec();
-            weights.resize(targets.len(), 0.0);
-            weights
-        });
+    Ok(DeformableMeshAsset {
+        skin: skin.map(str::to_string),
+        morph_target: morph_target.map(str::to_string),
+        restpose,
+        skinning,
+    })
+}
 
-        Ok(VertexMorphTargetAsset {
-            mesh: mesh_name,
-            targets,
-            default_weights,
-        })
-    }
+/// Keep the four strongest influences and renormalize their weights.
+///
+/// glTF allows more than four influences per vertex, but the compute shader
+/// only reads four. Renormalizing after the cut keeps the deformation from
+/// shrinking the mesh.
+fn normalize_skinning_weights(indices: &[u16; 4], weights: &[f32; 4]) -> VertexBufferSkinning {
+    let mut influences: [(u32, f32); 4] = [
+        (indices[0] as u32, weights[0].max(0.0)),
+        (indices[1] as u32, weights[1].max(0.0)),
+        (indices[2] as u32, weights[2].max(0.0)),
+        (indices[3] as u32, weights[3].max(0.0)),
+    ];
+    influences.sort_by(|a, b| b.1.total_cmp(&a.1));
 
-    /// Warn about nodes that override the morph weights of `mesh`.
-    ///
-    /// Only `mesh.weights` is supported as the static base shape. A per-node
-    /// override would make two instances of one mesh differ, which the asset
-    /// model cannot express yet, so the override is ignored.
-    pub(super) fn warn_about_node_weight_overrides(document: &gltf::Document, mesh: &gltf::Mesh) {
-        let mesh_weights = mesh.weights();
-        for node in document.nodes() {
-            let Some(node_weights) = node.weights() else { continue };
-            let Some(node_mesh) = node.mesh() else { continue };
-            if node_mesh.index() != mesh.index() {
-                continue;
-            }
-            if mesh_weights != Some(node_weights) {
-                log::warn!(
-                    "Node '{}' overrides the morph weights of mesh {}; the override is ignored and `mesh.weights` is used as the base shape.",
-                    node.name().unwrap_or("<unnamed>"),
-                    mesh.index()
-                );
-            }
-        }
-    }
-
-    /// Import a primitive as a [`DeformableMeshAsset`].
-    ///
-    /// The rest pose is imported exactly like a static primitive.
-    ///
-    /// A primitive with morph targets but no `JOINTS_0` / `WEIGHTS_0` produces
-    /// `skinning: None`. Such a mesh is only ever driven by the morph stage, so
-    /// it does not carry a skinning stream at all.
-    pub(crate) fn import_skinned_from_gltf_primitive(
-        importer: &mut GltfImporter,
-        primitive: &gltf::Primitive,
-        buffers: &[gltf::buffer::Data],
-        skin_name: Option<String>,
-        morph_target: Option<String>,
-    ) -> Result<DeformableMeshAsset, GltfImportError> {
-        let restpose = Self::import_from_gltf_primitive(importer, primitive, buffers)?;
-
-        let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
-        let joints = reader.read_joints(0).map(|joints| joints.into_u16().collect::<Vec<[u16; 4]>>());
-        let weights = reader.read_weights(0).map(|weights| weights.into_f32().collect::<Vec<[f32; 4]>>());
-
-        let skinning = match (joints, weights) {
-            (Some(joints), Some(weights)) => {
-                assert_eq!(
-                    joints.len(),
-                    weights.len(),
-                    "JOINTS_0 and WEIGHTS_0 must have the same element count."
-                );
-                assert_eq!(
-                    joints.len(),
-                    restpose.vp.len(),
-                    "skinning attributes must have one entry per vertex."
-                );
-
-                Some(
-                    joints
-                        .iter()
-                        .zip(weights.iter())
-                        .map(|(indices, weights)| Self::normalize_skinning_weights(indices, weights))
-                        .collect(),
-                )
-            }
-            // Morph-only primitive: neither attribute is present, and the mesh
-            // has nothing that could skin it.
-            (None, None) if Self::has_morph_targets(primitive) => None,
-            _ => return Err(GltfImportError::MissingSkinningAttributes),
-        };
-
-        Ok(DeformableMeshAsset { skin: skin_name, morph_target, restpose, skinning })
-    }
-
-    /// Keep the four strongest influences and renormalize their weights.
-    ///
-    /// glTF allows more than four influences per vertex, but the compute shader
-    /// only reads four. Renormalizing after the cut keeps the deformation from
-    /// shrinking the mesh.
-    fn normalize_skinning_weights(indices: &[u16; 4], weights: &[f32; 4]) -> VertexBufferSkinning {
-        let mut influences: [(u32, f32); 4] = [
-            (indices[0] as u32, weights[0].max(0.0)),
-            (indices[1] as u32, weights[1].max(0.0)),
-            (indices[2] as u32, weights[2].max(0.0)),
-            (indices[3] as u32, weights[3].max(0.0)),
-        ];
-        influences.sort_by(|a, b| b.1.total_cmp(&a.1));
-
-        let sum: f32 = influences.iter().map(|(_, weight)| weight).sum();
-        if sum <= f32::EPSILON {
-            // Degenerate input: bind the vertex to the first joint instead of
-            // letting it collapse to the origin.
-            return VertexBufferSkinning {
-                bone_indices: [0; 4],
-                bone_weights: [1.0, 0.0, 0.0, 0.0],
-            };
-        }
-
-        let mut skinning = VertexBufferSkinning {
+    let sum: f32 = influences.iter().map(|(_, weight)| weight).sum();
+    if sum <= f32::EPSILON {
+        // Degenerate input: bind the vertex to the first joint instead of
+        // letting it collapse to the origin.
+        return VertexBufferSkinning {
             bone_indices: [0; 4],
-            bone_weights: [0.0; 4],
+            bone_weights: [1.0, 0.0, 0.0, 0.0],
         };
-        for (slot, (index, weight)) in influences.iter().enumerate() {
-            skinning.bone_indices[slot] = *index;
-            skinning.bone_weights[slot] = weight / sum;
-        }
-        skinning
     }
 
-    fn warn_unsupported_material_factors(importer: &mut GltfImporter, material: &gltf::Material) {
-        const EPSILON: f32 = 1e-6;
-
-        let material_key = material.index().unwrap_or(usize::MAX);
-        if !importer.warned_materials.insert(material_key) {
-            return;
-        }
-
-        let material_index = material.index()
-            .map(|index| index.to_string())
-            .unwrap_or_else(|| String::from("<default>"));
-        let material_name = material.name().unwrap_or("<unnamed>");
-        let pbr = material.pbr_metallic_roughness();
-
-        let metallic_factor = pbr.metallic_factor();
-        if (metallic_factor - 1.0).abs() > EPSILON {
-            log::warn!(
-                "glTF material {} (name: {}) uses unsupported metallicFactor {}; the value will be ignored",
-                material_index,
-                material_name,
-                metallic_factor
-            );
-        }
-
-        let roughness_factor = pbr.roughness_factor();
-        if (roughness_factor - 1.0).abs() > EPSILON {
-            log::warn!(
-                "glTF material {} (name: {}) uses unsupported roughnessFactor {}; the value will be ignored",
-                material_index,
-                material_name,
-                roughness_factor
-            );
-        }
-
-        if let Some(occlusion_texture) = material.occlusion_texture() {
-            let occlusion_strength = occlusion_texture.strength();
-            if (occlusion_strength - 1.0).abs() > EPSILON {
-                log::warn!(
-                    "glTF material {} (name: {}) uses unsupported occlusion strength {}; the value will be ignored",
-                    material_index,
-                    material_name,
-                    occlusion_strength
-                );
-            }
-        }
+    let mut skinning = VertexBufferSkinning {
+        bone_indices: [0; 4],
+        bone_weights: [0.0; 4],
+    };
+    for (slot, (index, weight)) in influences.iter().enumerate() {
+        skinning.bone_indices[slot] = *index;
+        skinning.bone_weights[slot] = weight / sum;
     }
+    skinning
 }

@@ -3,6 +3,9 @@
 //! These produce a real [`AssetDatabase`](crate::asset::asset_database::AssetDatabase)
 //! with hand-built assets, so the planners can be tested without a GPU, a
 //! window, or a temporary directory.
+//! 
+//! TODO: Including a test fixture in module implementation is just bad. Move
+//! these to util or something else.
 
 use std::{num::NonZero, sync::Arc};
 

@@ -2,14 +2,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::asset::{asset_types::vertex::{VertexBufferOthers, VertexBufferPosition}, importer::vertex_reconditioner::{NormalRecalculator, TangentRecalculator, VertexColorApplyScale, VertexReconditionable, VertexReconditionableAttributeWrite}};
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct StaticMeshMaterial {
     pub diffuse_texture_name: Option<String>,
     pub normal_texture_name: Option<String>,
     pub mrao_texture_name: Option<String>
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct StaticMeshAsset {
     pub vp  : Vec<VertexBufferPosition>,
     pub va  : Vec<VertexBufferOthers>,
