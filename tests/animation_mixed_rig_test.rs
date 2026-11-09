@@ -27,11 +27,11 @@ mod test {
             asset_manager::AssetManager,
             asset_types::{
                 animation_asset::{
-                    MorphTarget, SkinnedAnimationAsset, VertexMorphAnimationAsset, VertexMorphTargetAsset,
+                    AnimationAsset, BakedTrack, MorphTarget, VertexMorphTargetAsset,
                 },
                 scene_asset::{SceneAsset, SceneNodeAsset},
                 skin_asset::{SkinAsset, SkinJoint},
-                skinned_mesh_asset::SkinnedMeshAsset,
+                deformable_mesh_asset::DeformableMeshAsset,
                 static_mesh_asset::{StaticMeshAsset, StaticMeshMaterial},
                 texture_asset::{Sampler, TexelData, TextureAsset, TextureDimension, TextureFormat},
                 vertex::{VertexBufferOthers, VertexBufferPosition, VertexBufferSkinning},
@@ -196,7 +196,7 @@ mod test {
         save_asset(
             dir,
             "mixed.skpr",
-            AssetData::SkinnedMeshAssetType(SkinnedMeshAsset {
+            AssetData::SkinnedMeshAssetType(DeformableMeshAsset {
                 skin: Some("mixed.skin".into()),
                 morph_target: Some("mixed.morphtgt".into()),
                 restpose: restpose([0.0, 0.0, 0.0]),
@@ -209,24 +209,28 @@ mod test {
         save_asset(
             dir,
             "mixed.anim",
-            AssetData::SkinnedAnimationAssetType(SkinnedAnimationAsset {
-                skin: "mixed.skin".into(),
+            AssetData::AnimationAssetType(AnimationAsset {
                 source: "scene0/anim0".into(),
+                tracks: vec![BakedTrack::Joints {
+                    skin: "mixed.skin".into(),
+                    texture: joint_texture(),
+                }],
                 frames: 1,
                 fps: 30.0,
-                texture: joint_texture(),
             }),
         );
         save_asset(
             dir,
             "mixed.morphanim",
-            AssetData::VertexMorphAnimationAssetType(VertexMorphAnimationAsset {
-                mesh: "mixed.skpr".into(),
-                target: "mixed.morphtgt".into(),
+            AssetData::AnimationAssetType(AnimationAsset {
                 source: "scene0/anim1".into(),
+                tracks: vec![BakedTrack::MorphWeights {
+                    mesh: "mixed.skpr".into(),
+                    target: "mixed.morphtgt".into(),
+                    texture: weight_texture(1, &[vec![1.0], vec![1.0]]),
+                }],
                 frames: 1,
                 fps: 30.0,
-                texture: weight_texture(1, &[vec![1.0], vec![1.0]]),
             }),
         );
         save_asset(dir, "mixed.scene", AssetData::SceneAssetType(scene(&["mixed.skpr"])));
@@ -250,7 +254,7 @@ mod test {
         save_asset(
             dir,
             "base.skpr",
-            AssetData::SkinnedMeshAssetType(SkinnedMeshAsset {
+            AssetData::SkinnedMeshAssetType(DeformableMeshAsset {
                 skin: None,
                 morph_target: Some("base.morphtgt".into()),
                 restpose: restpose([0.0, 0.0, 0.0]),
@@ -381,11 +385,12 @@ mod test {
         }
         assert_eq!(draw_list.animations().clips().len(), 2, "two mixed-catalog clips");
 
-        let default_clip = draw_list.animations().player(0).clip().expect("a default clip");
+        let player = draw_list.get_skinned_meshes()[0].player();
+        let default_clip = draw_list.animations().player(player).clip().expect("a default clip");
         assert_eq!(
             draw_list.animations().clip(default_clip).name(),
-            "mixed.anim",
-            "the joints-only clip sorts first"
+            "scene0/anim0",
+            "clips are named by source, and the joints-only one sorts first"
         );
 
         ensure_bound(&mut draw_list, &gpu, &compute);
@@ -408,7 +413,7 @@ mod test {
         // Clip B drives weights only. Morph applies +0.5 X, then skinning takes
         // the identity path and copies its input through.
         assert!(
-            draw_list.animations_mut().play_by_name(0, "mixed.morphanim"),
+            draw_list.animations_mut().play_by_name(player, "scene0/anim1"),
             "the weights-only clip should be registered for the rig"
         );
         dispatch(&draw_list, &gpu, &bindless, &compute);
@@ -435,10 +440,11 @@ mod test {
             assert_eq!(mesh.final_buffer(), FinalBuffer::MorphOut);
             assert_eq!(mesh.deformed_buffer_count(), 2);
         }
+        let player = draw_list.get_skinned_meshes()[0].player();
         assert_eq!(draw_list.animations().player_count(), 1);
         assert_eq!(draw_list.animations().clips().len(), 0);
         assert!(
-            draw_list.animations().frame(0).is_none(),
+            draw_list.animations().frame(player).is_none(),
             "a player without a clip must report no tracks"
         );
 
@@ -476,9 +482,11 @@ mod test {
             2,
             "two unique clips, not one copy per instance"
         );
+        let first = draw_list.get_skinned_meshes()[0].player();
+        let second = draw_list.get_skinned_meshes()[1].player();
         assert_eq!(
-            draw_list.animations().player(0).clip(),
-            draw_list.animations().player(1).clip(),
+            draw_list.animations().player(first).clip(),
+            draw_list.animations().player(second).clip(),
             "both instances start on the same clip id"
         );
         assert_eq!(store.skinned_mesh_count(), 1, "the rest pose is shared");
