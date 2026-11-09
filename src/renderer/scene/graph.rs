@@ -36,7 +36,7 @@ impl SceneNode {
 pub struct MeshInstanceRef<'a> {
     /// Index of the owning node in [`SceneGraph::nodes`].
     pub node_index: usize,
-    /// Static-mesh subasset name (one per primitive).
+    /// Static-mesh or deformable-mesh subasset name (one per primitive).
     pub mesh_subasset_name: &'a str,
     /// World matrix of the owning node, column-major.
     pub world_matrix: [[f32; 4]; 4],
@@ -224,11 +224,12 @@ impl SceneGraph {
 
     /// Group every mesh instance by primitive name, in first-seen order.
     ///
-    /// This method only groups meshes into plans, and no actual upload is
-    /// performed (See [`prepare_scene`]). Whether or not multiple meshes are
-    /// grouped and actually instanced is determined at upload time.
-    /// 
-    /// [`prepare_scene`]: crate::renderer::resources::gpu_asset_store::GpuAssetStore::prepare_scene
+    /// This method only groups meshes into plans, and no classification or
+    /// upload is performed (see [`ScenePlanner::plan`]). Whether a primitive is
+    /// a static batch or a deformable rig, and whether instances are grouped, is
+    /// decided by the scene planner only.
+    ///
+    /// [`ScenePlanner::plan`]: crate::renderer::resources::scene_plan::ScenePlanner::plan
     pub fn plan_mesh_batches(&self) -> Vec<MeshBatchPlan<'_>> {
         plan_batches(self)
     }
