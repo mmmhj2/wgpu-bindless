@@ -1,8 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-use crate::asset::asset_types::ConcreteAssetType;
-
-
 /// Skin joint modeled after glTF specification.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SkinJoint {
@@ -28,6 +25,3 @@ pub struct SkinAsset {
     pub joints: Vec<SkinJoint>,
 }
 
-impl ConcreteAssetType for SkinAsset {
-    const SCHEMA_VERSION: u32 = 1;
-}

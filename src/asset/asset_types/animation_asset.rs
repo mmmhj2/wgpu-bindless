@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::asset::asset_types::{ConcreteAssetType, texture_asset::TextureAsset};
+use crate::asset::asset_types::texture_asset::TextureAsset;
 
 /// One baked track of an animation.
 ///
@@ -86,12 +86,6 @@ impl AnimationAsset {
     }
 }
 
-impl ConcreteAssetType for AnimationAsset {
-    /// 1: initial. Replaces the split skeletal and morph-weight animation assets,
-    ///    so both tracks of one glTF animation share one clock.
-    const SCHEMA_VERSION: u32 = 1;
-}
-
 /// Upper bound on morph targets per mesh primitive, matching the glTF limit.
 ///
 /// The GPU layout reserves this many mask slots, so raising it changes the
@@ -168,6 +162,3 @@ pub struct VertexMorphTargetAsset {
     pub default_weights: Option<Vec<f32>>,
 }
 
-impl ConcreteAssetType for VertexMorphTargetAsset {
-    const SCHEMA_VERSION: u32 = 1;
-}

@@ -1,6 +1,6 @@
 use serde::{Serialize, Deserialize};
 
-use crate::asset::asset_types::{ConcreteAssetType, static_mesh_asset::StaticMeshAsset, vertex::VertexBufferSkinning};
+use crate::asset::asset_types::{static_mesh_asset::StaticMeshAsset, vertex::VertexBufferSkinning};
 
 /// One geometry that animation can deform.
 ///
@@ -37,9 +37,3 @@ pub struct DeformableMeshAsset {
     pub skinning: Option<Vec<VertexBufferSkinning>>,
 }
 
-impl ConcreteAssetType for DeformableMeshAsset {
-    /// 2: Added morph target.
-    /// 3: `animation: Vec` became `skinning: Option<Vec>`; morph-only meshes
-    ///    store `None` instead of an empty sentinel stream.
-    const SCHEMA_VERSION: u32 = 3;
-}

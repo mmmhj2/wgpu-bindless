@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::asset::{asset_types::{ConcreteAssetType, vertex::{VertexBufferOthers, VertexBufferPosition}}, importer::vertex_reconditioner::{NormalRecalculator, TangentRecalculator, VertexColorApplyScale, VertexReconditionable, VertexReconditionableAttributeWrite}};
+use crate::asset::{asset_types::vertex::{VertexBufferOthers, VertexBufferPosition}, importer::vertex_reconditioner::{NormalRecalculator, TangentRecalculator, VertexColorApplyScale, VertexReconditionable, VertexReconditionableAttributeWrite}};
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct StaticMeshMaterial {
@@ -17,10 +17,6 @@ pub struct StaticMeshAsset {
     pub material : StaticMeshMaterial,
     pub vertex_draw_count : u32,
     pub vertex_color_scale: [f32; 4]
-}
-
-impl ConcreteAssetType for StaticMeshAsset {
-    const SCHEMA_VERSION: u32 = 1;
 }
 
 impl StaticMeshAsset {
