@@ -4,7 +4,7 @@ use winit::window::Window;
 
 use crate::{
     asset::{
-        asset_manager::AssetManager,
+        asset_database::AssetDatabase,
         asset_types::scene_asset::SceneAsset,
     }, renderer::{
         context::{
@@ -185,7 +185,7 @@ impl RenderOrchestrator {
     /// [`crate::renderer::scene::graph::SceneGraph::from_asset`].
     pub fn prepare_scene(
         &mut self,
-        assets: &AssetManager,
+        assets: &AssetDatabase,
         scene: &SceneAsset,
     ) -> Result<DrawList, UploadError> {
         let mut ctx = SceneUploadContext::new(

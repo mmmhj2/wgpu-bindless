@@ -9,16 +9,16 @@ use std::{collections::HashMap, sync::Arc};
 
 use crate::{
     asset::{
-        asset_manager::AssetManager,
+        asset_database::AssetDatabase,
         asset_types::{
-            Asset,
-            AssetData,
             AssetKind,
-            animation_asset::BakedTrack,
-            scene_asset::SceneAsset,
+            animation_asset::{AnimationAsset, BakedTrack, VertexMorphTargetAsset},
             deformable_mesh_asset::DeformableMeshAsset,
+            scene_asset::SceneAsset,
+            skin_asset::SkinAsset,
             static_mesh_asset::{StaticMeshAsset, StaticMeshMaterial},
             texture_asset::TextureAsset,
+            ConcreteAssetType,
         },
     },
     renderer::{
@@ -55,10 +55,7 @@ use crate::{
 /// [`SceneUploadContext`] and should be unreachable from the frame loop.
 ///
 /// TODO: every map here is keyed by `String`, forcing clones on each lookup.
-/// We should intern asset names into ids (see the TODO in `asset_manager.rs`).
-/// TODO: the asset -> read -> kind-check boilerplate repeats in `texture`,
-/// `upload_clip_tracks`, `upload_morph_target`, `static_batch` and
-/// `skinned_instance`. Factor it into a generic `asset_of_kind` helper.
+/// Interning asset names into ids may improve performance.
 pub struct GpuAssetStore {
     /// Texture asset name -> uploaded texture + its bindless slots.
     textures: HashMap<String, TextureBinding>,
@@ -113,16 +110,8 @@ impl GpuAssetStore {
         name: &str,
     ) -> Result<&'s TextureBinding, UploadError> {
         if !self.textures.contains_key(name) {
-            let asset = ctx.asset(name)?;
-            let asset = asset.read().map_err(|_| UploadError::AssetLockPoisoned(name.to_string()))?;
-            let AssetData::TextureAssetType(texture) = asset.get_data() else {
-                return Err(UploadError::WrongKind {
-                    name: name.to_string(),
-                    actual: asset.get_data().kind(),
-                    expected: AssetKind::Texture,
-                });
-            };
-            let binding = ctx.upload.upload_texture(name, texture)?;
+            let texture = ctx.assets.get::<TextureAsset>(name)?;
+            let binding = ctx.upload.upload_texture(name, &texture)?;
             self.textures.insert(name.to_string(), binding);
         }
 
@@ -179,12 +168,12 @@ impl GpuAssetStore {
         &mut self,
         ctx: &mut SceneUploadContext<'_>,
         name: &str,
-        mesh: &StaticMeshAsset,
     ) -> Result<Arc<StaticMesh>, UploadError> {
         if let Some(cached) = self.static_meshes.get(name) {
             return Ok(cached.clone());
         }
 
+        let mesh = ctx.assets.get::<StaticMeshAsset>(name)?;
         let geometry = mesh.upload(name, &mut ctx.upload)?;
         let material = self.material(ctx, &mesh.material)?;
         let uploaded = Arc::new(StaticMesh::new(geometry, material));
@@ -197,12 +186,12 @@ impl GpuAssetStore {
         &mut self,
         ctx: &mut SceneUploadContext<'_>,
         name: &str,
-        mesh: &DeformableMeshAsset,
     ) -> Result<Arc<GpuSkinnedMesh>, UploadError> {
         if let Some(cached) = self.skinned_geometry.get(name) {
             return Ok(cached.clone());
         }
 
+        let mesh = ctx.assets.get::<DeformableMeshAsset>(name)?;
         let uploaded = Arc::new(mesh.upload(name, &mut ctx.upload)?);
         self.skinned_geometry.insert(name.to_string(), uploaded.clone());
         Ok(uploaded)
@@ -218,15 +207,7 @@ impl GpuAssetStore {
         asset_name: &str,
         rig: &RigSpec<'_>,
     ) -> Result<(Option<SampledTextureHandle>, Option<SampledTextureHandle>), UploadError> {
-        let asset = ctx.asset(asset_name)?;
-        let asset = asset.read().map_err(|_| UploadError::AssetLockPoisoned(asset_name.to_string()))?;
-        let AssetData::AnimationAssetType(animation) = asset.get_data() else {
-            return Err(UploadError::WrongKind {
-                name: asset_name.to_string(),
-                actual: asset.get_data().kind(),
-                expected: AssetKind::Animation,
-            });
-        };
+        let animation = ctx.assets.get::<AnimationAsset>(asset_name)?;
 
         let mut joints = None;
         let mut weights = None;
@@ -287,16 +268,7 @@ impl GpuAssetStore {
             return Ok(cached.clone());
         }
 
-        let asset = ctx.asset(name)?;
-        let asset = asset.read().map_err(|_| UploadError::AssetLockPoisoned(name.to_string()))?;
-        let AssetData::VertexMorphTargetAssetType(target) = asset.get_data() else {
-            return Err(UploadError::WrongKind {
-                name: name.to_string(),
-                actual: asset.get_data().kind(),
-                expected: AssetKind::VertexMorphTarget,
-            });
-        };
-
+        let target = ctx.assets.get::<VertexMorphTargetAsset>(name)?;
         let uploaded = Arc::new(target.upload(name, &mut ctx.upload)?);
         self.morph_targets.insert(name.to_string(), uploaded.clone());
         Ok(uploaded)
@@ -308,7 +280,7 @@ impl GpuAssetStore {
     /// ---
     ///
     /// Any [`UploadError`] the individual assets produce are forwarded.
-    /// 
+    ///
     /// Panic
     /// ---
     /// Scene hierarchy validation failure panics directly, as documented in
@@ -332,8 +304,8 @@ impl GpuAssetStore {
         let mut skinned_instances: Vec<(&str, [[f32; 4]; 4])> = Vec::new();
 
         for plan in &plans {
-            match ctx.asset_kind(plan.mesh_subasset_name)? {
-                AssetKind::SkinnedMesh => {
+            match ctx.assets.kind(plan.mesh_subasset_name)? {
+                AssetKind::DeformableMesh => {
                     // Skinned meshes are never instanced.
                     for world_matrix in &plan.world_matrices {
                         skinned_instances.push((plan.mesh_subasset_name, *world_matrix));
@@ -344,11 +316,11 @@ impl GpuAssetStore {
                     static_batches.push(self.static_batch(ctx, plan.mesh_subasset_name, &plan.world_matrices)?);
                 },
                 actual => {
-                    return Err(UploadError::WrongKind {
+                    return Err(crate::asset::error::AssetError::WrongKind {
                         name: plan.mesh_subasset_name.to_string(),
                         actual,
                         expected: AssetKind::StaticMesh,
-                    });
+                    }.into());
                 },
             }
         }
@@ -388,17 +360,7 @@ impl GpuAssetStore {
         name: &str,
         world_matrices: &[[[f32; 4]; 4]],
     ) -> Result<StaticMeshBatch, UploadError> {
-        let asset = ctx.asset(name)?;
-        let asset = asset.read().map_err(|_| UploadError::AssetLockPoisoned(name.to_string()))?;
-        let AssetData::StaticMeshAssetType(mesh) = asset.get_data() else {
-            return Err(UploadError::WrongKind {
-                name: name.to_string(),
-                actual: asset.get_data().kind(),
-                expected: AssetKind::StaticMesh,
-            });
-        };
-
-        let mesh = self.static_mesh(ctx, name, mesh)?;
+        let mesh = self.static_mesh(ctx, name)?;
         StaticMeshBatch::new(
             ctx.upload.device(),
             ctx.upload.queue(),
@@ -413,7 +375,7 @@ impl GpuAssetStore {
     /// switch between them at runtime without touching the upload phase. The
     /// deforming stages ([`RigStages`](super::rig_plan::RigStages)) are decided
     /// here and remain immutable.
-    /// 
+    ///
     /// TODO: maybe try lazy uploading?
     fn skinned_instance(
         &mut self,
@@ -423,17 +385,9 @@ impl GpuAssetStore {
         catalog: &ClipCatalog,
         animations: &mut AnimationManager,
     ) -> Result<AnimatedMesh, UploadError> {
-        let asset = ctx.asset(name)?;
-        let asset = asset.read().map_err(|_| UploadError::AssetLockPoisoned(name.to_string()))?;
-        let AssetData::SkinnedMeshAssetType(mesh) = asset.get_data() else {
-            return Err(UploadError::WrongKind {
-                name: name.to_string(),
-                actual: asset.get_data().kind(),
-                expected: AssetKind::SkinnedMesh,
-            });
-        };
+        let mesh = ctx.assets.get::<DeformableMeshAsset>(name)?;
 
-        let geometry = self.skinned_mesh(ctx, name, mesh)?;
+        let geometry = self.skinned_mesh(ctx, name)?;
         let material = self.material(ctx, &mesh.restpose.material)?;
 
         // A missing morph target asset degrades the rig instead of failing the
@@ -453,7 +407,7 @@ impl GpuAssetStore {
         };
         let has_skin = match (mesh.skin.as_deref(), mesh.skinning.is_some()) {
             (Some(skin), true) => {
-                let exists = ctx.has_asset_of_kind(skin, AssetKind::Skin);
+                let exists = ctx.has::<SkinAsset>(skin);
                 if !exists {
                     log::error!(
                         "Rig '{name}' names skin '{skin}', which cannot be uploaded; skinning is disabled for this rig."
@@ -536,13 +490,13 @@ impl Default for GpuAssetStore {
 /// upload precedures.
 pub struct SceneUploadContext<'a> {
     pub upload: UploadContext<'a>,
-    pub assets: &'a AssetManager,
+    pub assets: &'a AssetDatabase,
 }
 
 impl<'a> SceneUploadContext<'a> {
     pub fn new(
         upload: UploadContext<'a>,
-        assets: &'a AssetManager,
+        assets: &'a AssetDatabase,
     ) -> Self {
         Self {
             upload,
@@ -550,25 +504,11 @@ impl<'a> SceneUploadContext<'a> {
         }
     }
 
-    /// Look up an asset by name.
-    fn asset(&self, name: &str) -> Result<Arc<std::sync::RwLock<Asset>>, UploadError> {
-        self.assets
-            .get_asset(name)
-            .ok_or_else(|| UploadError::MissingAsset(name.to_string()))
-    }
-
-    /// Concrete kind of an asset in the database.
-    fn asset_kind(&self, name: &str) -> Result<AssetKind, UploadError> {
-        let asset = self.asset(name)?;
-        let asset = asset.read().map_err(|_| UploadError::AssetLockPoisoned(name.to_string()))?;
-        Ok(asset.get_data().kind())
-    }
-
-    /// Whether `name` is loaded and holds a `kind` asset.
+    /// Whether `name` is loaded and holds a `T` asset.
     ///
     /// Used for capability checks, where a missing or mismatched asset only
     /// disables a stage instead of failing the whole scene.
-    fn has_asset_of_kind(&self, name: &str, kind: AssetKind) -> bool {
-        self.asset_kind(name).is_ok_and(|actual| actual == kind)
+    pub fn has<T: ConcreteAssetType>(&self, name: &str) -> bool {
+        self.assets.kind(name).is_ok_and(|actual| actual == T::KIND)
     }
 }

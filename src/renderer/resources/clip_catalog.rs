@@ -2,8 +2,8 @@
 
 use crate::{
     asset::{
-        asset_manager::AssetManager,
-        asset_types::{animation_asset::BakedTrack, AssetData},
+        asset_database::AssetDatabase,
+        asset_types::animation_asset::{AnimationAsset, BakedTrack},
     },
     renderer::resources::rig_plan::RigSpec,
 };
@@ -29,16 +29,12 @@ pub(crate) struct ClipCatalog {
 }
 
 impl ClipCatalog {
-    /// TODO: this scans (and string-clones out of) the entire asset database
-    /// on every `prepare_scene`. Once assets carry interned ids, build the
-    /// catalog incrementally on insert, or at least avoid the clones.
-    pub(crate) fn from_assets(assets: &AssetManager) -> Self {
+    /// TODO: this scans the entire asset database on every `prepare_scene`.
+    /// Building the catalog incrementally on insert may be better for performance.
+    pub(crate) fn from_assets(assets: &AssetDatabase) -> Self {
         let mut entries = Vec::new();
 
-        for (name, asset) in assets.get_database().iter() {
-            let Ok(asset) = asset.read() else { continue };
-            let AssetData::AnimationAssetType(animation) = asset.get_data() else { continue };
-
+        for animation in assets.iter::<AnimationAsset>() {
             let mut joints = None;
             let mut weights = Vec::new();
             for track in &animation.tracks {
@@ -49,7 +45,7 @@ impl ClipCatalog {
             }
 
             entries.push(ClipEntry {
-                asset_name: name.clone(),
+                asset_name: animation.name().to_string(),
                 source: animation.source.clone(),
                 frames: animation.frames,
                 fps: animation.fps,
