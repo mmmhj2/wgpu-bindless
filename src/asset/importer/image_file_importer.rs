@@ -6,18 +6,8 @@ use crate::asset::{
         texture_asset::{TexelData, TextureAsset, TextureDimension, TextureFormat},
     },
     error::ImportError,
-    importer::AssetImporter,
+    importer::{AssetImporter, ColorSpace},
 };
-
-/// How the texel data of an imported image should be interpreted by the GPU.
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
-pub enum ColorSpace {
-    Linear,
-    /// Gamma-corrected sRGB color space.
-    /// Only used if the texel is 8-bit per channel, otherwise the texel is 
-    /// always treated as linear.
-    Srgb,
-}
 
 /// Errors produced while importing one or more image files.
 #[derive(Debug, thiserror::Error)]

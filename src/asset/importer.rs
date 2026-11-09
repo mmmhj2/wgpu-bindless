@@ -6,6 +6,26 @@ pub mod gltf_importer;
 pub mod image_file_importer;
 pub mod vertex_reconditioner;
 
+/// How the texel data of an imported image should be interpreted by the GPU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub enum ColorSpace {
+    /// Linear color space, e.g. normal maps, masks, roughness or metallic.
+    Linear,
+    /// Gamma-corrected sRGB color space, e.g. base color.
+    ///
+    /// Only used where the renderer has an sRGB format for the source: 8-bit
+    /// RGBA (RGB8 is widened to RGBA8). Every other source format is stored
+    /// linearly, such images will always have [`ColorSpace::Linear`] color space.
+    Srgb,
+}
+
+impl ColorSpace {
+    /// Whether this color space asks for an sRGB texture where the format allows it.
+    pub fn is_srgb(self) -> bool {
+        matches!(self, Self::Srgb)
+    }
+}
+
 /// Sink that collects assets produced by a single import operation.
 ///
 /// The source(s) to import are owned by the importer itself; this context only
