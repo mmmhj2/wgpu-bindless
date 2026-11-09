@@ -9,10 +9,10 @@
 //!
 //! This module owns the importer state and decides the import order.
 
-use std::{collections::{HashMap, HashSet}, path::PathBuf, sync::{Arc, RwLock}};
+use std::{collections::{HashMap, HashSet}, path::PathBuf};
 
 use crate::asset::{
-    asset_types::{animation_asset::{AnimationAsset, MAX_MORPH_TARGETS}, Asset, AssetData, AssetMetadata},
+    asset_types::{animation_asset::{AnimationAsset, MAX_MORPH_TARGETS}, Asset, AssetMetadata, ConcreteAssetType},
     error::ImportError,
     importer::{AssetImporter, ImporterContext, gltf_importer::{
         animation::{animation_duration, bake_joint_track, bake_weight_track, classify_animation, clip_frame_count, clip_source, BAKE_FPS},
@@ -47,7 +47,7 @@ impl AssetImporter for GltfImporter {
     ///    track it drives, replacing the split skeletal / morph-weight assets.
     const IMPORTER_VERSION: u32 = 9;
 
-    fn import(mut self, context: &ImporterContext) -> Result<(), ImportError> {
+    fn import(mut self, context: &mut ImporterContext) -> Result<(), ImportError> {
         if !self.path.is_file() {
             return Err(Box::new(GltfImportError::SourceNotAFile(self.path.to_path_buf())));
         }
@@ -124,7 +124,7 @@ impl AssetImporter for GltfImporter {
                     let subasset_name = Self::generate_subasset_name(path, asset_type)?.into_string()
                         .map_err(|_| GltfImportError::InvalidSubresourceName(path.to_path_buf()))?;
                     let imported_mesh = Self::import_from_gltf_primitive(&mut self, &primitive, &buffers)?;
-                    Self::queue_asset(context, subasset_name, subasset_path, AssetData::StaticMeshAssetType(imported_mesh));
+                    Self::queue_asset(context, subasset_name, subasset_path, imported_mesh);
                 }
 
                 if !morph_targets && !(skin_index.is_some() && skinnable) {
@@ -147,7 +147,7 @@ impl AssetImporter for GltfImporter {
                         subasset_name.clone(),
                         mesh_weights,
                     )?;
-                    Self::queue_asset(context, target_name.clone(), target_path, AssetData::VertexMorphTargetAssetType(imported_targets));
+                    Self::queue_asset(context, target_name.clone(), target_path, imported_targets);
                     Some(target_name)
                 } else {
                     None
@@ -173,7 +173,7 @@ impl AssetImporter for GltfImporter {
                     skin_name,
                     morph_target_name,
                 )?;
-                Self::queue_asset(context, subasset_name, subasset_path, AssetData::SkinnedMeshAssetType(imported_mesh));
+                Self::queue_asset(context, subasset_name, subasset_path, imported_mesh);
             }
         }
 
@@ -188,7 +188,7 @@ impl AssetImporter for GltfImporter {
                 &document.textures().nth(texture_idx).expect("texture index should be valid"),
                 &images, true
             )?;
-            Self::queue_asset(context, subasset_name, subasset_path, AssetData::TextureAssetType(imported_texture));
+            Self::queue_asset(context, subasset_name, subasset_path, imported_texture);
         }
 
         log::info!("Queuing import for normal textures:{:?}", self.normal_textures);
@@ -202,7 +202,7 @@ impl AssetImporter for GltfImporter {
                 &document.textures().nth(texture_idx).expect("texture index should be valid"),
                 &images, false
             )?;
-            Self::queue_asset(context, subasset_name, subasset_path, AssetData::TextureAssetType(imported_texture));
+            Self::queue_asset(context, subasset_name, subasset_path, imported_texture);
         }
 
         let mrao_requests: Vec<MraoKey> = self.mrao_requests.iter().copied().collect();
@@ -213,7 +213,7 @@ impl AssetImporter for GltfImporter {
                 .map_err(|_| GltfImportError::InvalidSubresourceName(path.to_path_buf()))?;
             log::info!("Generating MRAO texture {}.", subasset_name);
             let imported_texture = Self::import_from_gltf_mrao(&document, &images, key)?;
-            Self::queue_asset(context, subasset_name, subasset_path, AssetData::TextureAssetType(imported_texture));
+            Self::queue_asset(context, subasset_name, subasset_path, imported_texture);
         }
 
         for scene in document.scenes() {
@@ -223,7 +223,7 @@ impl AssetImporter for GltfImporter {
                 .map_err(|_| GltfImportError::InvalidSubresourceName(path.to_path_buf()))?;
             log::info!("Found scene {}.", subasset_name);
             let imported_scene = Self::import_from_gltf_scene(path, &document, &scene)?;
-            Self::queue_asset(context, subasset_name, subasset_path, AssetData::SceneAssetType(imported_scene));
+            Self::queue_asset(context, subasset_name, subasset_path, imported_scene);
         }
 
         // Skins are scoped to the scene that uses them, so that `scene_node`
@@ -251,7 +251,7 @@ impl AssetImporter for GltfImporter {
                 skin_index,
                 imported_skin.joints.iter().map(|joint| joint.inverse_bind_matrix).collect(),
             );
-            Self::queue_asset(context, subasset_name, subasset_path, AssetData::SkinAssetType(imported_skin));
+            Self::queue_asset(context, subasset_name, subasset_path, imported_skin);
         }
 
         // Animations are baked right away: every frame is sampled on the CPU and
@@ -365,12 +365,12 @@ impl AssetImporter for GltfImporter {
                 tracks.len()
             );
 
-            Self::queue_asset(context, subasset_name, subasset_path, AssetData::AnimationAssetType(AnimationAsset {
+            Self::queue_asset(context, subasset_name, subasset_path, AnimationAsset {
                 source,
                 tracks,
                 frames: clip_frame_count(duration),
                 fps: BAKE_FPS,
-            }));
+            });
         }
 
         Ok(())
@@ -389,16 +389,18 @@ impl GltfImporter {
     }
 
     /// Register a produced asset into the importer's batch.
-    fn queue_asset(context: &ImporterContext, subasset_name: String, subasset_path: PathBuf, data: AssetData) {
-        let imported_asset = Arc::from(
-            RwLock::from(Asset::new(
-                AssetMetadata::new(
-                    subasset_name.clone(),
-                    Some(subasset_path.into_boxed_path())
-                ),
-                data
-            ))
-        );
-        context.asset_batch.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(subasset_name, imported_asset);
+    fn queue_asset<T: ConcreteAssetType>(
+        context: &mut ImporterContext,
+        subasset_name: String,
+        subasset_path: PathBuf,
+        payload: T,
+    ) {
+        context.queue(Asset::new(
+            AssetMetadata::new(
+                subasset_name,
+                Some(subasset_path.into_boxed_path())
+            ),
+            payload,
+        ));
     }
 }
