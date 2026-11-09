@@ -8,8 +8,8 @@
 //! - two instances of one rig sharing one clip catalog.
 //!
 //! The fixtures are hand-built assets saved through the normal container path,
-//! so the tests exercise `GpuAssetStore::prepare_scene` exactly like a scene
-//! loaded from disk.
+//! so the tests plan and execute them exactly like a scene loaded from disk
+//! (`ScenePlanner::plan` + `GpuAssetStore::execute`).
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod common;
@@ -49,8 +49,10 @@ mod test {
                 bindless::BindlessResources,
                 gpu_asset_store::{GpuAssetStore, SceneUploadContext},
                 mesh_layout::MeshLayout,
-                rig_plan::{FinalBuffer, RigStages},
+                rig_resolution::{FinalBuffer, RigStages},
+                scene_plan::{PrepareReport, ScenePlanner},
             },
+            scene::graph::SceneGraph,
             upload::UploadContext,
         },
     };
@@ -277,21 +279,26 @@ mod test {
         bindless: &mut BindlessResources,
         loader: &AssetLoader,
         scene_name: &str,
-    ) -> (GpuAssetStore, DrawList) {
+    ) -> (GpuAssetStore, DrawList, PrepareReport) {
         let mut store = GpuAssetStore::new();
 
-        let draw_list = {
+        let (draw_list, report) = {
             let scene = loader.get::<SceneAsset>(scene_name).expect("the fixture scene should exist");
+            let graph = SceneGraph::from_asset(&scene);
+            let plan = ScenePlanner::new(loader)
+                .plan(&graph)
+                .expect("the fixture scene should plan");
             let mut ctx = SceneUploadContext::new(
                 UploadContext::new(gpu.device(), gpu.queue(), bindless),
                 loader,
             );
-            store
-                .prepare_scene(&mut ctx, &scene)
-                .expect("the fixture scene should prepare")
+            let prepared = store
+                .execute(&mut ctx, &plan)
+                .expect("the fixture scene should prepare");
+            (prepared.draw_list, prepared.report)
         };
 
-        (store, draw_list)
+        (store, draw_list, report)
     }
 
     fn ensure_bound(draw_list: &mut DrawList, gpu: &GpuContext, compute: &ComputePipelineLibrary) {
@@ -369,7 +376,11 @@ mod test {
         let manager = load_assets(&dir);
 
         let (gpu, mut bindless, compute) = setup();
-        let (_store, mut draw_list) = prepare(&gpu, &mut bindless, &manager, "mixed.scene");
+        let (_store, mut draw_list, report) = prepare(&gpu, &mut bindless, &manager, "mixed.scene");
+        assert_eq!(report.notes().count(), 0, "the mixed fixture degrades nothing: {report:?}");
+        assert_eq!(report.rigs.len(), 1);
+        assert_eq!(report.rigs[0].stages, RigStages::MorphThenSkin);
+        assert_eq!(report.clips, 2, "both mixed clips are planned, once");
 
         assert_eq!(draw_list.count(DrawableType::OpaqueSkinned), 1);
         {
@@ -427,7 +438,12 @@ mod test {
         let manager = load_assets(&dir);
 
         let (gpu, mut bindless, compute) = setup();
-        let (_store, mut draw_list) = prepare(&gpu, &mut bindless, &manager, "base.scene");
+        let (_store, mut draw_list, report) = prepare(&gpu, &mut bindless, &manager, "base.scene");
+        assert_eq!(
+            report.notes().count(),
+            1,
+            "a rig without clips renders its rest pose and says so: {report:?}"
+        );
 
         {
             let mesh = &draw_list.get_skinned_meshes()[0];
@@ -456,7 +472,7 @@ mod test {
     }
 
     #[test]
-    fn instances_share_one_clip_catalog() {
+    fn instances_share_one_rig_resolution() {
         let dir = temp_dir("shared");
         save_mixed_fixture(&dir);
         // Overwrite the fixture scene with two nodes referencing the same mesh.
@@ -468,7 +484,8 @@ mod test {
         let manager = load_assets(&dir);
 
         let (gpu, mut bindless, _compute) = setup();
-        let (store, draw_list) = prepare(&gpu, &mut bindless, &manager, "mixed.scene");
+        let (store, draw_list, report) = prepare(&gpu, &mut bindless, &manager, "mixed.scene");
+        assert_eq!(report.notes().count(), 0, "the mixed fixture degrades nothing: {report:?}");
 
         assert_eq!(draw_list.count(DrawableType::OpaqueSkinned), 2);
         assert_eq!(draw_list.animations().player_count(), 2);

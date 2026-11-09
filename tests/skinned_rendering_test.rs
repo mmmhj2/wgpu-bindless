@@ -74,9 +74,18 @@ mod test {
             let mut draw_list = {
                 let scene_name = GltfImporter::scene_subasset_name(&glb, 0).expect("scene name should resolve");
                 let scene = loader.get::<SceneAsset>(&scene_name).expect("gltf scene asset should be present");
-                orchestrator
+                let prepared = orchestrator
                     .prepare_scene(&loader, &scene)
-                    .expect("failed to prepare the scene")
+                    .expect("failed to prepare the scene");
+                assert_eq!(prepared.report.rigs.len(), 1, "Fox has exactly one rig");
+                assert_eq!(prepared.report.skinned_instances, 1);
+                assert_eq!(prepared.report.clips, 3, "every Fox clip is planned");
+                assert_eq!(
+                    prepared.report.notes().count(),
+                    0,
+                    "a clean Fox import degrades nothing"
+                );
+                prepared.draw_list
             };
 
             assert_eq!(

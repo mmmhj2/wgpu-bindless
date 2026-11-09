@@ -37,9 +37,11 @@ mod test {
             let draw_list = {
                 let scene_name = GltfImporter::scene_subasset_name(std::path::Path::new("resource/test_two_cubes.glb"), 0).expect("scene name should resolve");
                 let scene = loader.get::<SceneAsset>(&scene_name).expect("gltf scene asset should be present");
-                orchestrator
+                let prepared = orchestrator
                     .prepare_scene(&loader, &scene)
-                    .expect("failed to prepare the scene")
+                    .expect("failed to prepare the scene");
+                assert_eq!(prepared.report.rigs.len(), 0, "the cubes are static");
+                prepared.draw_list
             };
 
             println!("Read {} batches in total.", draw_list.count(DrawableType::OpaqueStatic));

@@ -21,7 +21,9 @@ mod test {
             resources::{
                 bindless::BindlessResources,
                 gpu_asset_store::{GpuAssetStore, SceneUploadContext},
+                scene_plan::ScenePlanner,
             },
+            scene::graph::SceneGraph,
             upload::{GpuAssetType, UploadContext, UploadError, MAX_MORPH_TARGETS},
         },
     };
@@ -111,11 +113,22 @@ mod test {
         let scene = two_instance_scene(&mesh_name);
 
         let draw_list = {
+            let graph = SceneGraph::from_asset(&scene);
+            let plan = ScenePlanner::new(&assets)
+                .plan(&graph)
+                .expect("scene planning should succeed");
             let mut ctx = SceneUploadContext::new(
                 UploadContext::new(gpu.device(), gpu.queue(), &mut bindless),
                 &assets,
             );
-            store.prepare_scene(&mut ctx, &scene).expect("scene preparation should succeed")
+            let prepared = store
+                .execute(&mut ctx, &plan)
+                .expect("scene preparation should succeed");
+            assert_eq!(
+                prepared.report.skinned_instances, 2,
+                "the plan covers both instances of the shared rig"
+            );
+            prepared.draw_list
         };
 
         assert_eq!(draw_list.count(DrawableType::OpaqueSkinned), 2, "both instances are drawn");

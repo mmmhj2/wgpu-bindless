@@ -95,9 +95,11 @@ impl RendererState for State {
             let scene_name = GltfImporter::scene_subasset_name(Path::new(GLTF_PATH), 0)
                 .expect("failed to resolve scene subasset name");
             let scene = loader.get::<SceneAsset>(&scene_name).expect("gltf scene asset should be present");
-            orchestrator
+            let prepared = orchestrator
                 .prepare_scene(&loader, &scene)
-                .expect("failed to prepare the scene")
+                .expect("failed to prepare the scene");
+            log::info!("Scene plan: {}", prepared.report);
+            prepared.draw_list
         };
 
         log::info!(

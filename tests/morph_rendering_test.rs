@@ -26,8 +26,10 @@ mod test {
                 bindless::BindlessResources,
                 gpu_asset_store::{GpuAssetStore, SceneUploadContext},
                 mesh_layout::MeshLayout,
-                rig_plan::{FinalBuffer, RigStages},
+                rig_resolution::{FinalBuffer, RigStages},
+                scene_plan::ScenePlanner,
             },
+            scene::graph::SceneGraph,
             upload::UploadContext,
         },
     };
@@ -132,11 +134,21 @@ mod test {
             let scene_name = GltfImporter::scene_subasset_name(&glb, 0)
                 .expect("scene name should resolve");
             let scene = assets.get::<SceneAsset>(&scene_name).expect("scene asset should be present");
+            let graph = SceneGraph::from_asset(&scene);
+            let plan = ScenePlanner::new(&assets)
+                .plan(&graph)
+                .expect("scene planning should succeed");
             let mut ctx = SceneUploadContext::new(
                 UploadContext::new(gpu.device(), gpu.queue(), &mut bindless),
                 &assets,
             );
-            store.prepare_scene(&mut ctx, &scene).expect("scene preparation should succeed")
+            let prepared = store
+                .execute(&mut ctx, &plan)
+                .expect("scene preparation should succeed");
+            assert_eq!(prepared.report.rigs.len(), 1, "the cube is one rig");
+            assert_eq!(prepared.report.rigs[0].stages, RigStages::Morph);
+            assert_eq!(prepared.report.notes().count(), 0, "the cube import degrades nothing");
+            prepared.draw_list
         };
 
         assert_eq!(
