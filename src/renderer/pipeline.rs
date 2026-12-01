@@ -7,3 +7,4 @@ pub mod pbr_material;
 pub mod rasterizer_pipeline;
 pub mod recipe;
 pub mod vertex_layout;
+pub mod vertex_streams;
