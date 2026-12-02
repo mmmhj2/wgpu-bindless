@@ -1,6 +1,7 @@
 use crate::renderer::pipeline::{
     key::{PipelineKey, PipelineLayoutKey},
     rasterizer_pipeline::RasterizerPipeline,
+    vertex_streams::VertexInputDescriptor,
 };
 
 /// Creates render pipelines for one program.
@@ -8,12 +9,17 @@ use crate::renderer::pipeline::{
 /// Each pipeline recipe has a unique pipeline key indicating its associated
 /// shader program. A layout key is also present to determine its bind group
 /// layout.
-/// 
-/// The recipe currently acts as the extension point for runtime/Naga-derived
-/// vertex state. It can also provide potential extensions for other states (wireframe, etc.).
 pub trait PipelineRecipe {
     fn key(&self) -> PipelineKey;
     fn layout_key(&self) -> PipelineLayoutKey;
+
+    /// What vertex attributes (and at which shader locations) the program's
+    /// vertex stage consumes.
+    ///
+    /// The reported slots must agree with the `@location`s of the program's
+    /// `VertexInput` struct, because wgpu requires every shader input location
+    /// to be backed by a vertex buffer layout.
+    fn vertex_input(&self) -> VertexInputDescriptor;
 
     fn create(
         &self,
@@ -21,7 +27,7 @@ pub trait PipelineRecipe {
         layout: &wgpu::PipelineLayout,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
-        vertex_layout: &[wgpu::VertexBufferLayout<'static>],
+        vertex_layout: &[wgpu::VertexBufferLayout<'_>],
     ) -> RasterizerPipeline;
 }
 

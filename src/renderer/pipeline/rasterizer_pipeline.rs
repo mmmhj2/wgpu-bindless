@@ -94,6 +94,7 @@ impl<'a> From<RasterizerPipelineDescriptor<'a>> for wgpu::RenderPipelineDescript
 }
 
 /// A thin wrapper around `wgpu::RenderPipeline` that simplifies pipeline creation.
+#[derive(Clone, Debug)]
 pub struct RasterizerPipeline {
     pipeline : wgpu::RenderPipeline
 }

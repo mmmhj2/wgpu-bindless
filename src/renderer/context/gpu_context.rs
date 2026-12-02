@@ -59,6 +59,9 @@ impl GpuContext {
                     max_binding_array_sampler_elements_per_shader_stage: MAX_SAMPLER_SLOTS as u32,
                     max_binding_array_elements_per_shader_stage: (MAX_TEXTURE_SLOTS + MAX_SAMPLER_SLOTS) as u32,
                     max_immediate_size: 80,
+                    // Decent requirement for a modern bindless pipeline.
+                    // Should be practically unlimited on modern desktop devices.
+                    max_storage_buffers_per_shader_stage: 16,
                     ..wgpu::Limits::default()
                 },
                 memory_hints: Default::default(),

@@ -1,22 +1,11 @@
+use crate::renderer::pipeline::vertex_streams::VertexStreamsDescriptor;
+
 /// Identifies a render-pipeline program (shader entry points and fixed state).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PipelineKey {
     Default,
     CookTorrancePbr,
     Skybox,
-}
-
-/// Identifies a registered vertex-buffer layout.
-///
-/// New layouts (for example, ones derived from Naga reflection) can be added at
-/// runtime without touching the pipeline library.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct VertexLayoutKey(pub u32);
-
-impl VertexLayoutKey {
-    pub const BASIC: Self = Self(0);
-    pub const POSITION_ONLY: Self = Self(1);
-    pub const EMPTY: Self = Self(2);
 }
 
 /// Identifies a `wgpu::PipelineLayout` (bind-group layout combination).
@@ -30,6 +19,7 @@ pub enum PipelineLayoutKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RenderPipelineKey {
     pub program: PipelineKey,
-    pub vertex_layout: VertexLayoutKey,
+    /// Vertex streams of the mesh the pipeline was built for.
+    pub streams: VertexStreamsDescriptor,
     pub layout: PipelineLayoutKey,
 }

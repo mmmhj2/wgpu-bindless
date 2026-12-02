@@ -86,6 +86,10 @@
 use crate::renderer::pipeline::{key::PipelineKey, rasterizer_pipeline::RasterizerPipeline};
 
 /// One vertex attribute recognized by the vertex stream encoding.
+/// 
+/// The order of each attribute in this enumeration is called the *canonical
+/// attribute order*, and should be used when direct indexing instead of
+/// hash-mapping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum VertexAttribute {
     /// Object-space vertex position.

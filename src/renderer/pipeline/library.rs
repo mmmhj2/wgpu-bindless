@@ -2,10 +2,10 @@ use std::collections::HashMap;
 
 use crate::renderer::pipeline::{
     builtin::{CookTorranceRecipe, DefaultRecipe},
-    key::{PipelineKey, PipelineLayoutKey, RenderPipelineKey, VertexLayoutKey},
+    key::{PipelineKey, PipelineLayoutKey, RenderPipelineKey},
     rasterizer_pipeline::RasterizerPipeline,
     recipe::PipelineRecipe,
-    vertex_layout::{VertexLayout, VertexLayoutRegistry},
+    vertex_streams::{build_vertex_buffer_layouts, VertexInputDescriptor, VertexStreamsDescriptor},
 };
 
 /// Bind-group layouts shared by the scene pipeline layouts.
@@ -20,13 +20,17 @@ pub struct PipelineLibrary {
     color_format: wgpu::TextureFormat,
     depth_format: wgpu::TextureFormat,
     layouts: HashMap<PipelineLayoutKey, wgpu::PipelineLayout>,
-    vertex_layouts: VertexLayoutRegistry,
     recipes: HashMap<PipelineKey, Box<dyn PipelineRecipe>>,
     pipelines: HashMap<RenderPipelineKey, RasterizerPipeline>,
 }
 
 impl PipelineLibrary {
     /// Create the library and register the built-in scene programs.
+    ///
+    /// The two scene programs are pre-created for the full stream descriptor
+    /// (what the importer produces for animated meshes), so the common path
+    /// does not hit the first-frame pipeline compilation. Other descriptors
+    /// compile on demand.
     pub fn build_default(
         device: &wgpu::Device,
         bgls: &SceneBindGroupLayouts<'_>,
@@ -57,13 +61,12 @@ impl PipelineLibrary {
             color_format,
             depth_format,
             layouts,
-            vertex_layouts: VertexLayoutRegistry::new(),
             recipes,
             pipelines: HashMap::new(),
         };
 
-        library.get_or_create(device, PipelineKey::Default, VertexLayoutKey::BASIC);
-        library.get_or_create(device, PipelineKey::CookTorrancePbr, VertexLayoutKey::BASIC);
+        library.get_or_create(device, PipelineKey::Default, VertexStreamsDescriptor::FULL);
+        library.get_or_create(device, PipelineKey::CookTorrancePbr, VertexStreamsDescriptor::FULL);
         library
     }
 
@@ -75,10 +78,6 @@ impl PipelineLibrary {
         self.layouts.insert(key, layout);
     }
 
-    pub fn register_vertex_layout(&mut self, key: VertexLayoutKey, layout: VertexLayout) {
-        self.vertex_layouts.register(key, layout);
-    }
-
     /// Insert an externally-built pipeline.
     ///
     /// Passes such as the skybox own a custom bind group layout and build their
@@ -87,20 +86,20 @@ impl PipelineLibrary {
     pub fn insert_pipeline(
         &mut self,
         program: PipelineKey,
-        vertex_layout: VertexLayoutKey,
+        streams: VertexStreamsDescriptor,
         layout: PipelineLayoutKey,
         pipeline: RasterizerPipeline,
     ) {
         if let Some(_) = self.pipelines.insert(
-            RenderPipelineKey { program, vertex_layout, layout },
+            RenderPipelineKey { program, streams, layout },
             pipeline,
         ) {
-            log::warn!("An externally registered pipeline overwrites another pipeline: {:?} {:?} {:?}", program, vertex_layout, layout)
+            log::warn!("An externally registered pipeline overwrites another pipeline: {:?} {:?} {:?}", program, streams, layout)
         };
     }
 
     /// Register a recipe that allows lazy creation of a pipeline.
-    /// 
+    ///
     /// See [`PipelineRecipe`] for customization points of the recipe.
     pub fn register_recipe(&mut self, recipe: Box<dyn PipelineRecipe>) {
         let key = recipe.key();
@@ -109,8 +108,24 @@ impl PipelineLibrary {
         }
     }
 
-    /// Get a pipeline, creating it on demand from its recipe and vertex layout.
-    /// 
+    /// The vertex input descriptor of a registered program.
+    ///
+    /// Binding plans mirror the pipeline's slot order with this input.
+    ///
+    /// Panic
+    /// ---
+    /// If the given program has not been associated with a recipe, the method
+    /// panicks.
+    pub fn vertex_input(&self, program: PipelineKey) -> VertexInputDescriptor {
+        self.recipes
+            .get(&program)
+            .unwrap_or_else(|| panic!("pipeline program {:?} is not registered", program))
+            .vertex_input()
+    }
+
+    /// Get a pipeline, creating it on demand from its recipe and the mesh's
+    /// vertex streams.
+    ///
     /// Panic
     /// ---
     /// If the given program has not been associated with a recipe, the method
@@ -119,7 +134,7 @@ impl PipelineLibrary {
         &mut self,
         device: &wgpu::Device,
         program: PipelineKey,
-        vertex_layout: VertexLayoutKey,
+        streams: VertexStreamsDescriptor,
     ) -> &RasterizerPipeline {
         let recipe = self
             .recipes
@@ -127,7 +142,7 @@ impl PipelineLibrary {
             .unwrap_or_else(|| panic!("pipeline program {:?} is not registered", program));
         let key = RenderPipelineKey {
             program,
-            vertex_layout,
+            streams,
             layout: recipe.layout_key(),
         };
 
@@ -136,18 +151,21 @@ impl PipelineLibrary {
                 .layouts
                 .get(&key.layout)
                 .unwrap_or_else(|| panic!("pipeline layout {:?} is not registered", key.layout));
-            let vertex = self.vertex_layouts.get(vertex_layout);
-            let pipeline = self
-                .recipes
-                .get(&program)
-                .expect("recipe disappeared")
-                .create(
-                    device,
-                    layout,
-                    self.color_format,
-                    self.depth_format,
-                    vertex.buffers(),
-                );
+            let vertex = build_vertex_buffer_layouts(&recipe.vertex_input(), &streams);
+            let attributes: Vec<wgpu::VertexAttribute> =
+                vertex.iter().map(|row| row.as_vertex_attribute()).collect();
+            let buffers: Vec<wgpu::VertexBufferLayout<'_>> = vertex
+                .iter()
+                .enumerate()
+                .map(|(slot, row)| row.as_vertex_buffer_layout(&attributes[slot..slot + 1]))
+                .collect();
+            let pipeline = recipe.create(
+                device,
+                layout,
+                self.color_format,
+                self.depth_format,
+                &buffers,
+            );
             self.pipelines.insert(key, pipeline);
         }
 
@@ -158,10 +176,10 @@ impl PipelineLibrary {
     pub fn get(
         &self,
         program: PipelineKey,
-        vertex_layout: VertexLayoutKey,
+        streams: VertexStreamsDescriptor,
         layout: PipelineLayoutKey,
     ) -> Option<&RasterizerPipeline> {
-        self.pipelines.get(&RenderPipelineKey { program, vertex_layout, layout })
+        self.pipelines.get(&RenderPipelineKey { program, streams, layout })
     }
 
     pub fn layout(&self, key: PipelineLayoutKey) -> Option<&wgpu::PipelineLayout> {

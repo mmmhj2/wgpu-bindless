@@ -1,6 +1,20 @@
 
 use crate::renderer::pipeline::recipe::bindless_resources_shader_module;
 
+/// One storage-buffer entry of a deformation dispatch bind group layout.
+const fn storage_binding(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
 pub(super) trait ComputeRecipe {
     const LABEL: &'static str;
     const SHADER_STRING: &'static str;
@@ -51,62 +65,21 @@ impl GpuSkinningComputeRecipe {
     /// 
     /// Note: Texture with baked animation can use bindless slots (if 2D only, recommended)
     /// or go here (if is 2D array or 3D).
-    const BGL_SKINNING: [wgpu::BindGroupLayoutEntry; 5] = [
-        // Vertex position input
-        wgpu::BindGroupLayoutEntry{
-            binding: 0,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only: true },
-                has_dynamic_offset: false,
-                min_binding_size: None
-            },
-            count: None,
-        },
-        // Vertex attribute input
-        wgpu::BindGroupLayoutEntry{
-            binding: 1,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only: true },
-                has_dynamic_offset: false,
-                min_binding_size: None
-            },
-            count: None,
-        },
-        // Vertex position output
-        wgpu::BindGroupLayoutEntry{
-            binding: 2,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only: false },
-                has_dynamic_offset: false,
-                min_binding_size: None
-            },
-            count: None,
-        },
-        // Vertex attribute output
-        wgpu::BindGroupLayoutEntry{
-            binding: 3,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only: false },
-                has_dynamic_offset: false,
-                min_binding_size: None
-            },
-            count: None,
-        },
-        // Bone indices and weights
-        wgpu::BindGroupLayoutEntry{
-            binding: 4,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only: true },
-                has_dynamic_offset: false,
-                min_binding_size: None
-            },
-            count: None,
-        }
+    const BGL_SKINNING: [wgpu::BindGroupLayoutEntry; 11] = [
+        // Vertex streams in: position, color, normal, tangent, uv0.
+        storage_binding(0, true),
+        storage_binding(1, true),
+        storage_binding(2, true),
+        storage_binding(3, true),
+        storage_binding(4, true),
+        // Vertex streams out: position, color, normal, tangent, uv0.
+        storage_binding(5, false),
+        storage_binding(6, false),
+        storage_binding(7, false),
+        storage_binding(8, false),
+        storage_binding(9, false),
+        // Bone indices and weights.
+        storage_binding(10, true),
     ];
 
     pub fn new(device: &wgpu::Device) -> Self {
@@ -174,8 +147,8 @@ impl GpuVertexMorphingRecipe {
         let vertex_io_bgl = device.create_bind_group_layout(
             &wgpu::BindGroupLayoutDescriptor {
                 label: Some("GPU vertex deformation I/O bind group"),
-                // No joints are needed
-                entries: &GpuSkinningComputeRecipe::BGL_SKINNING[..4],
+                // No joints are needed: only the ten vertex I/O streams.
+                entries: &GpuSkinningComputeRecipe::BGL_SKINNING[..10],
             }
         );
         let morph_bgl = device.create_bind_group_layout(

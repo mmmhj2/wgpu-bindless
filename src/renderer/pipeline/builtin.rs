@@ -2,6 +2,7 @@ use crate::renderer::pipeline::{
     key::{PipelineKey, PipelineLayoutKey},
     rasterizer_pipeline::{RasterizerPipeline, RasterizerPipelineDescriptorBuilder},
     recipe::{PipelineRecipe, bindless_shader_module},
+    vertex_streams::{VertexAttribute, VertexInputDescriptor},
 };
 
 const DEFAULT_SHADER: &str = include_str!("shaders/default_shaders.wgsl");
@@ -12,7 +13,7 @@ fn create_forward_pipeline(
     layout: &wgpu::PipelineLayout,
     color_format: wgpu::TextureFormat,
     depth_format: wgpu::TextureFormat,
-    vertex_layout: &[wgpu::VertexBufferLayout<'static>],
+    vertex_layout: &[wgpu::VertexBufferLayout<'_>],
     label: &'static str,
     shader_body: &'static str,
 ) -> RasterizerPipeline {
@@ -49,11 +50,22 @@ fn create_forward_pipeline(
     RasterizerPipeline::new(device, descriptor, Some(layout))
 }
 
+/// The unlit forward program: position, color and UV0.
+///
+/// The reported input matches `default_shaders.wgsl`, whose `VertexInput`
+/// struct only declares locations 0, 1 and 4.
 pub(crate) struct DefaultRecipe;
 
 impl PipelineRecipe for DefaultRecipe {
     fn key(&self) -> PipelineKey { PipelineKey::Default }
     fn layout_key(&self) -> PipelineLayoutKey { PipelineLayoutKey::Default }
+
+    fn vertex_input(&self) -> VertexInputDescriptor {
+        VertexInputDescriptor::EMPTY
+            .with(VertexAttribute::Position, 0)
+            .with(VertexAttribute::Color, 1)
+            .with(VertexAttribute::Texcoord0, 4)
+    }
 
     fn create(
         &self,
@@ -61,7 +73,7 @@ impl PipelineRecipe for DefaultRecipe {
         layout: &wgpu::PipelineLayout,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
-        vertex_layout: &[wgpu::VertexBufferLayout<'static>],
+        vertex_layout: &[wgpu::VertexBufferLayout<'_>],
     ) -> RasterizerPipeline {
         create_forward_pipeline(
             device,
@@ -75,11 +87,14 @@ impl PipelineRecipe for DefaultRecipe {
     }
 }
 
+/// The Cook-Torrance PBR program: every attribute at consecutive locations.
 pub(crate) struct CookTorranceRecipe;
 
 impl PipelineRecipe for CookTorranceRecipe {
     fn key(&self) -> PipelineKey { PipelineKey::CookTorrancePbr }
     fn layout_key(&self) -> PipelineLayoutKey { PipelineLayoutKey::Default }
+
+    fn vertex_input(&self) -> VertexInputDescriptor { VertexInputDescriptor::default() }
 
     fn create(
         &self,
@@ -87,7 +102,7 @@ impl PipelineRecipe for CookTorranceRecipe {
         layout: &wgpu::PipelineLayout,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
-        vertex_layout: &[wgpu::VertexBufferLayout<'static>],
+        vertex_layout: &[wgpu::VertexBufferLayout<'_>],
     ) -> RasterizerPipeline {
         create_forward_pipeline(
             device,

@@ -13,21 +13,42 @@ struct Position {
     position: array<f32, 3>
 }
 
-struct Attribute {
-    _color: array<f32, 4>,
-    normal: array<f32, 3>,
-    tangent: array<f32, 4>,
-    _uv0: array<f32, 2>
+struct Color {
+    color: array<f32, 4>
+}
+
+struct Normal {
+    normal: array<f32, 3>
+}
+
+struct Tangent {
+    tangent: array<f32, 4>
+}
+
+struct Uv0 {
+    uv0: array<f32, 2>
 }
 
 @group(1) @binding(0)
 var<storage, read> position_in: array<Position>;
 @group(1) @binding(1)
-var<storage, read> attribute_in: array<Attribute>;
+var<storage, read> color_in: array<Color>;
 @group(1) @binding(2)
-var<storage, read_write> position_out: array<Position>;
+var<storage, read> normal_in: array<Normal>;
 @group(1) @binding(3)
-var<storage, read_write> attribute_out: array<Attribute>;
+var<storage, read> tangent_in: array<Tangent>;
+@group(1) @binding(4)
+var<storage, read> uv0_in: array<Uv0>;
+@group(1) @binding(5)
+var<storage, read_write> position_out: array<Position>;
+@group(1) @binding(6)
+var<storage, read_write> color_out: array<Color>;
+@group(1) @binding(7)
+var<storage, read_write> normal_out: array<Normal>;
+@group(1) @binding(8)
+var<storage, read_write> tangent_out: array<Tangent>;
+@group(1) @binding(9)
+var<storage, read_write> uv0_out: array<Uv0>;
 
 struct AttributeOffset {
     offsets: array<u32, 5>
@@ -123,12 +144,13 @@ fn weight_of(row: array<vec4<f32>, WEIGHT_ROW_TEXELS>, channel: u32) -> f32 {
     return texel.w;
 }
 
-fn copy_rest_pose(index: u32, rest_attribute: Attribute) {
+/// Copy one vertex from the input streams to the output streams.
+fn copy_rest_pose(index: u32) {
     position_out[index].position = position_in[index].position;
-    attribute_out[index]._color = rest_attribute._color;
-    attribute_out[index].normal = rest_attribute.normal;
-    attribute_out[index].tangent = rest_attribute.tangent;
-    attribute_out[index]._uv0 = rest_attribute._uv0;
+    color_out[index].color = color_in[index].color;
+    normal_out[index].normal = normal_in[index].normal;
+    tangent_out[index].tangent = tangent_in[index].tangent;
+    uv0_out[index].uv0 = uv0_in[index].uv0;
 }
 
 @compute @workgroup_size(64, 1, 1)
@@ -138,20 +160,19 @@ fn cs_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         return;
     }
 
-    let rest_attribute = attribute_in[index];
     // The layout has `MAX_TARGETS` mask and offset slots; never walk past it
     // even if a malformed dispatch supplies a larger count.
     let channel_count = min(imm.channels, MAX_TARGETS);
     if (channel_count == 0u) {
-        copy_rest_pose(index, rest_attribute);
+        copy_rest_pose(index);
         return;
     }
 
     var position = unpack_vec3(position_in[index].position);
-    var normal = unpack_vec3(rest_attribute.normal);
-    var tangent = unpack_tangent(rest_attribute.tangent);
-    var color = unpack_vec4(rest_attribute._color);
-    var uv0 = unpack_vec2(rest_attribute._uv0);
+    var normal = unpack_vec3(normal_in[index].normal);
+    var tangent = unpack_tangent(tangent_in[index].tangent);
+    var color = unpack_vec4(color_in[index].color);
+    var uv0 = unpack_vec2(uv0_in[index].uv0);
 
     let weights = load_weight_row(imm.frame);
 
@@ -189,14 +210,14 @@ fn cs_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     }
 
     position_out[index].position = array<f32, 3>(position.x, position.y, position.z);
-    attribute_out[index]._color = array<f32, 4>(color.x, color.y, color.z, color.w);
-    attribute_out[index].normal = array<f32, 3>(normal.x, normal.y, normal.z);
+    color_out[index].color = array<f32, 4>(color.x, color.y, color.z, color.w);
+    normal_out[index].normal = array<f32, 3>(normal.x, normal.y, normal.z);
     // The w component carries the tangent handedness and must survive unchanged.
-    attribute_out[index].tangent = array<f32, 4>(
+    tangent_out[index].tangent = array<f32, 4>(
         tangent.x,
         tangent.y,
         tangent.z,
-        rest_attribute.tangent[3],
+        tangent_in[index].tangent[3],
     );
-    attribute_out[index]._uv0 = array<f32, 2>(uv0.x, uv0.y);
+    uv0_out[index].uv0 = array<f32, 2>(uv0.x, uv0.y);
 }

@@ -1,8 +1,9 @@
 use crate::renderer::{
     pipeline::{
-        key::{PipelineKey, PipelineLayoutKey, VertexLayoutKey},
+        key::{PipelineKey, PipelineLayoutKey},
         library::PipelineLibrary,
         rasterizer_pipeline::{RasterizerPipeline, RasterizerPipelineDescriptor, RasterizerPipelineDescriptorBuilder, UseRasterizerPipeline},
+        vertex_streams::VertexStreamsDescriptor,
     },
     resources::{bindless::{BindlessResources, SamplerHandle}, sampler::SamplerDescription},
 };
@@ -97,7 +98,9 @@ impl SkyboxManager {
         pipelines.register_layout(PipelineLayoutKey::Skybox, pipeline_layout);
         pipelines.insert_pipeline(
             PipelineKey::Skybox,
-            VertexLayoutKey::EMPTY,
+            // The skybox draws no vertex buffers at all, so its pipeline lives
+            // under the empty stream descriptor.
+            VertexStreamsDescriptor::EMPTY,
             PipelineLayoutKey::Skybox,
             pipeline,
         );
@@ -162,7 +165,7 @@ impl SkyboxManager {
         rp: &mut wgpu::RenderPass,
     ) {
         let pipeline = pipelines
-            .get(PipelineKey::Skybox, VertexLayoutKey::EMPTY, PipelineLayoutKey::Skybox)
+            .get(PipelineKey::Skybox, VertexStreamsDescriptor::EMPTY, PipelineLayoutKey::Skybox)
             .expect("skybox pipeline should be registered");
 
         let bind_group = self
