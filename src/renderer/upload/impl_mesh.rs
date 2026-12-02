@@ -1,41 +1,103 @@
 use crate::{
-    asset::asset_types::{deformable_mesh_asset::DeformableMeshAsset, static_mesh_asset::StaticMeshAsset}, renderer::upload::{
-        GpuSkinnedMesh, context::UploadContext, error::UploadError, gpu_mesh::GpuStaticMesh, gpu_type::GpuAssetType,
+    asset::asset_types::{deformable_mesh_asset::DeformableMeshAsset, static_mesh_asset::StaticMeshAsset}, renderer::{
+        pipeline::vertex_streams::{VertexAttribute, VertexStreamsDescriptor},
+        upload::{
+            GpuSkinnedMesh, context::UploadContext, error::UploadError, gpu_mesh::GpuStaticMesh, gpu_type::GpuAssetType,
+        },
     },
 };
+
+fn streams_of(asset: &StaticMeshAsset) -> VertexStreamsDescriptor {
+    let columns: [(VertexAttribute, bool); 4] = [
+        (VertexAttribute::Color, asset.color.is_some()),
+        (VertexAttribute::Normal, asset.normal.is_some()),
+        (VertexAttribute::Tangent, asset.tangent.is_some()),
+        (VertexAttribute::Texcoord0, asset.uv0.is_some()),
+    ];
+    columns
+        .iter()
+        .filter(|(_, present)| *present)
+        .fold(
+            VertexStreamsDescriptor::from_attributes([VertexAttribute::Position]),
+            |streams, &(attribute, _)| streams.with(attribute),
+        )
+}
+
+fn validate_lengths(name: &str, asset: &StaticMeshAsset) -> Result<(), UploadError> {
+    let positions = asset.position.len();
+    let columns: [(&'static str, Option<usize>); 4] = [
+        ("color", asset.color.as_ref().map(Vec::len)),
+        ("normal", asset.normal.as_ref().map(Vec::len)),
+        ("tangent", asset.tangent.as_ref().map(Vec::len)),
+        ("uv0", asset.uv0.as_ref().map(Vec::len)),
+    ];
+    for (attribute, actual) in columns {
+        if let Some(actual) = actual {
+            if actual != positions {
+                return Err(UploadError::VertexCountMismatch {
+                    name: name.to_string(),
+                    attribute,
+                    positions,
+                    actual,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn upload_column_or_default<T: bytemuck::Pod>(
+    ctx: &mut UploadContext<'_>,
+    stream_prefix: &str,
+    attribute: VertexAttribute,
+    usage: wgpu::BufferUsages,
+    column: Option<&[T]>,
+) -> Result<wgpu::Buffer, UploadError> {
+    match column {
+        Some(data) => ctx.upload_buffer(
+            &format!("{stream_prefix}.{attribute:?}"),
+            usage,
+            data,
+        ),
+        None => {
+            let default_value = [attribute.default_value()];
+            ctx.upload_buffer(
+                &format!("{stream_prefix}.{attribute:?}.default"),
+                usage,
+                default_value.as_slice(),
+            )
+        }
+    }
+}
 
 impl GpuAssetType for StaticMeshAsset {
     type GpuObjectType = GpuStaticMesh;
 
-    /// Upload the vertex and index buffers onto the GPU device.
+    /// Upload the per-attribute vertex and index buffers onto the GPU device.
     ///
-    /// Vertex data is written directly from the asset's own slices, so no
-    /// intermediate copy of the whole vertex buffer is made. The vertex data is
-    /// expected to be final (see [`StaticMeshAsset::recondition`]), and the
-    /// asset will not be further altered.
+    /// Vertex data is written directly from the asset's own columns, so no
+    /// intermediate copy of the vertex buffers is made. Attributes the mesh
+    /// lacks are uploaded as small default-value dummies, so every attribute
+    /// slot owns a buffer afterwards. The vertex data is expected to be final
+    /// (see [`StaticMeshAsset::recondition`]), and the asset will not be
+    /// further altered.
     fn upload(
         &self,
         name: &str,
         ctx: &mut UploadContext<'_>,
     ) -> Result<Self::GpuObjectType, UploadError> {
-        if self.vp.len() != self.va.len() {
-            return Err(UploadError::VertexCountMismatch {
-                name: name.to_string(),
-                positions: self.vp.len(),
-                attributes: self.va.len(),
-            });
-        }
+        let streams = streams_of(self);
+        validate_lengths(name, self)?;
 
         let position_buffer = ctx.upload_buffer(
             &format!("{name}.position"),
             wgpu::BufferUsages::VERTEX,
-            self.vp.as_slice(),
+            self.position.as_slice(),
         )?;
-        let attribute_buffer = ctx.upload_buffer(
-            &format!("{name}.attribute"),
-            wgpu::BufferUsages::VERTEX,
-            self.va.as_slice(),
-        )?;
+        let color_buffer = upload_column_or_default(ctx, name, VertexAttribute::Color, wgpu::BufferUsages::VERTEX, self.color.as_deref())?;
+        let normal_buffer = upload_column_or_default(ctx, name, VertexAttribute::Normal, wgpu::BufferUsages::VERTEX, self.normal.as_deref())?;
+        let tangent_buffer = upload_column_or_default(ctx, name, VertexAttribute::Tangent, wgpu::BufferUsages::VERTEX, self.tangent.as_deref())?;
+        let uv0_buffer = upload_column_or_default(ctx, name, VertexAttribute::Texcoord0, wgpu::BufferUsages::VERTEX, self.uv0.as_deref())?;
 
         let index_buffer = self
             .vi
@@ -50,7 +112,8 @@ impl GpuAssetType for StaticMeshAsset {
             .transpose()?;
 
         Ok(GpuStaticMesh {
-            vertex_buffers: vec![position_buffer, attribute_buffer],
+            streams,
+            slot_buffers: [position_buffer, color_buffer, normal_buffer, tangent_buffer, uv0_buffer],
             index_buffer,
             vertex_draw_count: self.vertex_draw_count,
         })
@@ -60,7 +123,8 @@ impl GpuAssetType for StaticMeshAsset {
 impl GpuAssetType for DeformableMeshAsset {
     type GpuObjectType = GpuSkinnedMesh;
 
-    /// Upload the rest-pose vertex buffers and the skinning attributes.
+    /// Upload the per-attribute rest-pose vertex buffers and the skinning
+    /// attributes.
     ///
     /// In case of an animated mesh, each instance of the mesh must allocate
     /// separate buffers to store the intermediate vertex attributes calculated
@@ -70,42 +134,46 @@ impl GpuAssetType for DeformableMeshAsset {
     /// skinning compute shader can read them as typed storage buffers.
     /// 
     /// [`AnimatedMesh`]: crate::renderer::drawable::skinned_mesh::AnimatedMesh
+    ///
+    /// Panic
+    /// ---
+    /// Panics if animated meshes does not carry every attribute.
     fn upload(
         &self,
         name: &str,
         ctx: &mut UploadContext<'_>,
     ) -> Result<Self::GpuObjectType, UploadError> {
         let restpose = &self.restpose;
+        let streams = streams_of(restpose);
+        assert!(
+            streams.is_full(),
+            "deformable mesh '{name}' must carry every attribute. The importer should have materialized missing columns"
+        );
 
-        if restpose.vp.len() != restpose.va.len() {
-            return Err(UploadError::VertexCountMismatch {
-                name: name.to_string(),
-                positions: restpose.vp.len(),
-                attributes: restpose.va.len(),
-            });
-        }
+        validate_lengths(name, restpose)?;
         // A morph-only mesh carries no skinning stream at all. A mesh that does
         // carry one must have exactly one entry per rest-pose vertex.
         if let Some(skinning) = &self.skinning {
-            if restpose.vp.len() != skinning.len() {
+            if restpose.position.len() != skinning.len() {
                 return Err(UploadError::SkinningCountMismatch {
                     name: name.to_string(),
-                    vertices: restpose.vp.len(),
+                    vertices: restpose.position.len(),
                     skinning: skinning.len(),
                 });
             }
         }
 
+        let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
+        let restpose_prefix = format!("{name}.restpose");
         let position_buffer = ctx.upload_buffer(
-            &format!("{name}.restpose.position"),
-            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            restpose.vp.as_slice(),
+            &format!("{restpose_prefix}.position"),
+            usage,
+            restpose.position.as_slice(),
         )?;
-        let attribute_buffer = ctx.upload_buffer(
-            &format!("{name}.restpose.attribute"),
-            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            restpose.va.as_slice(),
-        )?;
+        let color_buffer = upload_column_or_default(ctx, &restpose_prefix, VertexAttribute::Color, usage, restpose.color.as_deref())?;
+        let normal_buffer = upload_column_or_default(ctx, &restpose_prefix, VertexAttribute::Normal, usage, restpose.normal.as_deref())?;
+        let tangent_buffer = upload_column_or_default(ctx, &restpose_prefix, VertexAttribute::Tangent, usage, restpose.tangent.as_deref())?;
+        let uv0_buffer = upload_column_or_default(ctx, &restpose_prefix, VertexAttribute::Texcoord0, usage, restpose.uv0.as_deref())?;
 
         // A morph-only mesh has no skinning stream and no buffer to bind.
         let skinning_buffer = match &self.skinning {
@@ -139,10 +207,11 @@ impl GpuAssetType for DeformableMeshAsset {
             .transpose()?;
 
         Ok(GpuSkinnedMesh {
-            restpose_vertex_buffer: vec![position_buffer, attribute_buffer],
+            streams,
+            restpose_slot_buffers: [position_buffer, color_buffer, normal_buffer, tangent_buffer, uv0_buffer],
             skinning_buffer,
             index_buffer,
-            vertex_count: restpose.vp.len() as u32,
+            vertex_count: restpose.position.len() as u32,
             vertex_draw_count: restpose.vertex_draw_count,
         })
     }

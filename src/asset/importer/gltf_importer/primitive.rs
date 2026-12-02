@@ -4,7 +4,7 @@ use crate::asset::asset_types::{
     animation_asset::{MorphTarget, VertexMorphTargetAsset, MAX_MORPH_TARGETS},
     deformable_mesh_asset::DeformableMeshAsset,
     static_mesh_asset::{StaticMeshAsset, StaticMeshMaterial},
-    vertex::{VertexBufferOthers, VertexBufferPosition, VertexBufferSkinning},
+    vertex::{VertexBufferPosition, VertexBufferSkinning},
 };
 use crate::asset::importer::vertex_reconditioner::{NormalRecalculator, TangentRecalculator};
 
@@ -16,6 +16,22 @@ use super::texture::MraoKey;
 /// glTF attribute names of the morph target slots, in layout order.
 const MORPH_ATTRIBUTE_NAMES: [&str; MorphTarget::CHANNEL_COUNT] =
     ["POSITION", "NORMAL", "TANGENT", "TEXCOORD_0", "COLOR_0"];
+
+/// Attribute columns imported from one primitive.
+///
+/// Missing columns stay `None` (the mesh's streams descriptor reflects that).
+/// 
+/// Normals and tangents are the are always recalculated instead.
+struct ImportedAttributes {
+    color: Option<Vec<[f32; 4]>>,
+    normal: Option<Vec<[f32; 3]>>,
+    tangent: Option<Vec<[f32; 4]>>,
+    uv0: Option<Vec<[f32; 2]>>,
+    /// The source lacks normals, and they are recalculated from winding.
+    needs_normals: bool,
+    /// The source lacks tangents, and they are recalculated from UVs.
+    needs_tangents: bool,
+}
 
 impl GltfImporter {
     /// Whether a primitive carries the skinning attributes the compute shader
@@ -54,65 +70,42 @@ impl GltfImporter {
         position_buffer
     }
 
-    /// Build the non-position vertex stream.
+    /// Attribute columns imported from one primitive.
     ///
-    /// Returns `(attributes, needs_normals, needs_tangents)`: missing normals and
-    /// tangents are recomputed by the importer afterwards, normals first.
-    fn construct_attribute_buffer (
+    /// See [`ImportedAttributes`] above the impl block.
+    fn construct_attribute_streams (
         primitive: &gltf::Primitive,
-        buffers: &[gltf::buffer::Data],
-        vertices: usize
-    ) -> (Vec<VertexBufferOthers>, bool, bool) {
-        let mut attribute_buffer = Vec::new();
-        attribute_buffer.resize(
-            vertices,
-            VertexBufferOthers { color: [1.0, 1.0, 1.0, 1.0], normal: [0.0, 0.0, 0.0], tangent: [0.0, 0.0, 0.0, 1.0], uv0: [0.0, 0.0] }
-        );
-
+        buffers: &[gltf::buffer::Data]
+    ) -> ImportedAttributes {
         let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
-        if let Some(iter) = reader.read_colors(0) {
-            for (i, c) in iter.into_rgba_f32().enumerate() {
-                attribute_buffer[i].color = c;
-            }
-        } else {
-            log::warn!("Imported mesh does not have vertex color, or the vertex color is not located at set 0.")
+
+        let color = reader.read_colors(0).map(|colors| colors.into_rgba_f32().collect::<Vec<[f32; 4]>>());
+        if color.is_none() {
+            log::warn!("Imported mesh does not have vertex color, or the vertex color is not located at set 0. The color column stays absent and defaults to white at draw time.")
         }
 
-        let needs_normals = match reader.read_normals() {
-            Some(iter) => {
-                for (i, n) in iter.enumerate() {
-                    attribute_buffer[i].normal = n;
-                }
-                false
-            }
+        let (normal, needs_normals) = match reader.read_normals() {
+            Some(iter) => (Some(iter.collect::<Vec<[f32; 3]>>()), false),
             None => {
                 log::warn!("Imported mesh does not have vertex normal. It will be recalculated from the triangle winding.");
-                true
+                (None, true)
             }
         };
 
-        if let Some(iter) = reader.read_tex_coords(0) {
-            for (i, uv) in iter.into_f32().enumerate() {
-                attribute_buffer[i].uv0 = uv;
-            }
-        } else {
-            log::warn!("Imported mesh does not have texture coordinate, or the texcoord is not located at set 0.")
+        let uv0 = reader.read_tex_coords(0).map(|texcoords| texcoords.into_f32().collect::<Vec<[f32; 2]>>());
+        if uv0.is_none() {
+            log::warn!("Imported mesh does not have texture coordinate, or the texcoord is not located at set 0. The uv0 column stays absent and defaults to the zero vector at draw time.")
         }
 
-        let needs_tangents = match reader.read_tangents() {
-            Some(iter) => {
-                for (i, n) in iter.enumerate() {
-                    attribute_buffer[i].tangent = n;
-                }
-                false
-            }
+        let (tangent, needs_tangents) = match reader.read_tangents() {
+            Some(iter) => (Some(iter.collect::<Vec<[f32; 4]>>()), false),
             None => {
-                log::info!("Imported mesh does not vertex have tangent. It will be automatically calculated on upload.");
-                true
+                log::info!("Imported mesh does not have vertex tangent. It will be automatically calculated from the texture coordinates.");
+                (None, true)
             }
         };
 
-        (attribute_buffer, needs_normals, needs_tangents)
+        ImportedAttributes { color, normal, tangent, uv0, needs_normals, needs_tangents }
     }
 
     fn construct_index_buffer (
@@ -136,7 +129,7 @@ impl GltfImporter {
         buffers: &[gltf::buffer::Data]
     ) -> Result<StaticMeshAsset, GltfImportError> {
         let position_buffer = Self::construct_position_buffer(primitive, buffers);
-        let (attribute_buffer, calculate_normal, calculate_tangent) = Self::construct_attribute_buffer(primitive, buffers, position_buffer.len());
+        let attributes = Self::construct_attribute_streams(primitive, buffers);
         let index_buffer = Self::construct_index_buffer(primitive, buffers);
         let vertex_draw_count = match index_buffer.as_ref() {
             Some(b) => b.len(),
@@ -144,8 +137,11 @@ impl GltfImporter {
         } as u32;
 
         let mut ret = StaticMeshAsset {
-            vp: position_buffer,
-            va: attribute_buffer,
+            position: position_buffer,
+            color: attributes.color,
+            normal: attributes.normal,
+            tangent: attributes.tangent,
+            uv0: attributes.uv0,
             vi: index_buffer,
             material: StaticMeshMaterial {
                 diffuse_texture_name: None,
@@ -232,11 +228,17 @@ impl GltfImporter {
 
         // Normals must exist before tangents: the tangent solver orthogonalizes
         // against the vertex normal.
-        if calculate_normal {
+        if attributes.needs_normals {
+            ret.normal = Some(vec![[0.0; 3]; ret.position.len()]);
             ret.recalculate_normals()?;
         }
-        if calculate_tangent {
-            ret.recalculate_tangents()?;
+        if attributes.needs_tangents {
+            if ret.uv0.is_some() {
+                ret.tangent = Some(vec![[0.0, 0.0, 0.0, 1.0]; ret.position.len()]);
+                ret.recalculate_tangents()?;
+            } else {
+                log::info!("Imported mesh has neither tangents nor texture coordinates. The tangent column stays absent and defaults at draw time.");
+            }
         }
 
         // Finalize vertex data (e.g. vertex color scaling) for zero-copy upload.
@@ -342,7 +344,11 @@ impl GltfImporter {
 
     /// Import a primitive as a [`DeformableMeshAsset`].
     ///
-    /// The rest pose is imported exactly like a static primitive.
+    /// The rest pose is imported exactly like a static primitive, then every
+    /// absent attribute column is materialized with its default value:
+    /// animated meshes must carry the full descriptor, because the
+    /// deformation stages read and write each per-attribute stream (see
+    /// [`renderer::pipeline::vertex_streams`]).
     ///
     /// A primitive with morph targets but no `JOINTS_0` / `WEIGHTS_0` produces
     /// `skinning: None`. Such a mesh is only ever driven by the morph stage, so
@@ -354,7 +360,8 @@ impl GltfImporter {
         skin_name: Option<String>,
         morph_target: Option<String>,
     ) -> Result<DeformableMeshAsset, GltfImportError> {
-        let restpose = Self::import_from_gltf_primitive(importer, primitive, buffers)?;
+        let mut restpose = Self::import_from_gltf_primitive(importer, primitive, buffers)?;
+        restpose.materialize_default_attributes();
 
         let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
         let joints = reader.read_joints(0).map(|joints| joints.into_u16().collect::<Vec<[u16; 4]>>());
@@ -369,7 +376,7 @@ impl GltfImporter {
                 );
                 assert_eq!(
                     joints.len(),
-                    restpose.vp.len(),
+                    restpose.position.len(),
                     "skinning attributes must have one entry per vertex."
                 );
 

@@ -2,18 +2,24 @@ use std::num::NonZero;
 
 use crate::{
     asset::asset_types::animation_asset::MAX_MORPH_TARGETS,
-    renderer::resources::bindless::SampledTextureHandle,
+    renderer::{
+        pipeline::vertex_streams::{SlotBuffers, VertexStreamsDescriptor},
+        resources::bindless::SampledTextureHandle,
+    },
 };
 
 /// GPU-resident geometry produced by uploading a
 /// [`crate::asset::asset_types::static_mesh_asset::StaticMeshAsset`].
 ///
-/// The vertex buffers are ordered to match the renderer's vertex buffer layouts
-/// (`renderer::drawable::vertex_types`): index 0 is the position stream, index 1
-/// is the attribute stream.
+/// Every attribute slot owns one buffer containing either the mesh's real
+/// stream, or a small dummy repeating the attribute's default value (see
+/// [`pipeline::vertex_streams`]).
 #[derive(Debug)]
 pub struct GpuStaticMesh {
-    pub vertex_buffers: Vec<wgpu::Buffer>,
+    /// Which slots carry real vertex data.
+    pub streams: VertexStreamsDescriptor,
+    /// Real-or-dummy buffer per attribute slot, in canonical attribute order.
+    pub slot_buffers: SlotBuffers,
     pub index_buffer: Option<wgpu::Buffer>,
     pub vertex_draw_count: u32,
 }
@@ -21,13 +27,18 @@ pub struct GpuStaticMesh {
 /// GPU-resident geometry produced by uploading a
 /// [`crate::asset::asset_types::deformable_mesh_asset::DeformableMeshAsset`].
 ///
-/// The `restpose_vertex_buffer` streams are fed to the skinning compute shader and
-/// then consumed by the rasterizer, so they carry storage (UAV) and vertex usages.
+/// The rest-pose streams are per-attribute and carry storage (UAV) and vertex
+/// usages, so the skinning compute shader can read them and the rasterizer can
+/// draw them.
+///
+/// Animated meshes must carry every attribute (the deformation stages read and
+/// write each per-attribute stream), so the upload asserts a full descriptor.
 #[derive(Debug)]
 pub struct GpuSkinnedMesh {
-    /// Rest pose vertex streams, ordered like the renderer's vertex buffer
-    /// layouts (position, then attributes).
-    pub restpose_vertex_buffer: Vec<wgpu::Buffer>,
+    /// Always the full descriptor. Asserted at upload.
+    pub streams: VertexStreamsDescriptor,
+    /// Full per-attribute rest-pose streams, in canonical attribute order.
+    pub restpose_slot_buffers: SlotBuffers,
     /// Joint indices and weights, one
     /// [`crate::asset::asset_types::vertex::VertexBufferSkinning`] per vertex.
     ///

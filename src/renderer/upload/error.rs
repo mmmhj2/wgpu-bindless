@@ -52,11 +52,12 @@ pub enum UploadError {
         max: usize,
     },
 
-    #[error("mesh '{name}' has {positions} positions but {attributes} vertex attributes")]
+    #[error("mesh '{name}' has {positions} positions, but the {attribute} column has {actual} entries")]
     VertexCountMismatch {
         name: String,
+        attribute: &'static str,
         positions: usize,
-        attributes: usize,
+        actual: usize,
     },
 
     #[error("skinned mesh '{name}' has {vertices} vertices but {skinning} skinning entries")]

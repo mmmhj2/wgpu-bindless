@@ -45,7 +45,10 @@ impl AssetImporter for GltfImporter {
     ///    `None` instead of an empty sentinel stream.
     /// 9: one glTF animation bakes into one `AnimationAsset` holding every
     ///    track it drives, replacing the split skeletal / morph-weight assets.
-    const IMPORTER_VERSION: u32 = 9;
+    /// 10: one column per attribute (`StaticMeshAsset` schema 2). Static
+    ///     meshes keep sparse columns instead of filled defaults; deformable
+    ///     meshes materialize the full set.
+    const IMPORTER_VERSION: u32 = 10;
 
     fn import(mut self, context: &ImporterContext) -> Result<(), ImportError> {
         if !self.path.is_file() {

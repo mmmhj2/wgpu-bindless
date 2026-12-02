@@ -41,5 +41,7 @@ impl ConcreteAssetType for DeformableMeshAsset {
     /// 2: Added morph target.
     /// 3: `animation: Vec` became `skinning: Option<Vec>`; morph-only meshes
     ///    store `None` instead of an empty sentinel stream.
-    const SCHEMA_VERSION: u32 = 3;
+    /// 4: The embedded rest pose (`StaticMeshAsset` schema 2) stores one
+    ///    column per attribute instead of the interleaved `vp`/`va` pair.
+    const SCHEMA_VERSION: u32 = 4;
 }
