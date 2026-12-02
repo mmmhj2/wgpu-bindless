@@ -1,12 +1,15 @@
 use std::{num::NonZero, sync::Arc};
 
 use crate::{
-    asset::asset_types::vertex::{VertexBufferOthers, VertexBufferPosition}, renderer::{
+    renderer::{
         animation::{PlayerId, ResolvedTracks, TrackSample},
-        drawable::{drawable_mesh_traits::{DrawableMesh, Mesh}, vertex_types::VertexType},
+        drawable::drawable_mesh_traits::{ensure_binding_plan, DrawableMesh, Mesh},
         pipeline::{
             compute_library::{ComputeDispatchBindingSource, ComputePipelineKey, ComputePipelineLibrary},
+            key::PipelineKey,
+            library::PipelineLibrary,
             pbr_material::PBRMaterial,
+            vertex_streams::{SlotBuffers, VertexAttribute, VertexBindingPlan, VertexStreamsDescriptor},
         },
         resources::{
             mesh_layout::ModelMatrixBindingSource,
@@ -23,16 +26,26 @@ use crate::{
 /// Workgroup size declared by both deformation compute shaders.
 const DEFORMATION_WORKGROUP_SIZE: u32 = 64;
 
+/// Group-1 binding offset of the output streams in the deformation shaders.
+///
+/// Both deformation shaders bind five per-attribute input streams (bindings
+/// 0..4), then five output streams, then (skinning only) the bones buffer. The
+/// binding table must stay in sync with `gpu_vertex_morph.wgsl` and
+/// `gpu_skinning.wgsl`.
+const OUTPUT_BINDING_OFFSET: u32 = VertexAttribute::ATTRIBUTE_COUNT as u32;
+/// Group-1 binding of the bone indices and weights in the skinning shader.
+const BONES_BINDING: u32 = OUTPUT_BINDING_OFFSET * 2;
+
 /// Per-instance GPU state of an animated mesh.
 ///
 /// Every buffer here is written by a deformation compute shader, so it cannot be
 /// shared between instances of the same mesh.
 #[derive(Debug)]
 struct AnimationState {
-    /// Morphing output streams, in the same order as the rest pose streams.
-    morph_out: Option<[wgpu::Buffer; 2]>,
-    /// Skinning output streams, in the same order as the rest pose streams.
-    skin_out: Option<[wgpu::Buffer; 2]>,
+    /// Morphing output streams, per attribute, in canonical slot order.
+    morph_out: Option<SlotBuffers>,
+    /// Skinning output streams, per attribute, in canonical slot order.
+    skin_out: Option<SlotBuffers>,
 
     /// Group 1 and 2 of the morphing pipeline.
     ///
@@ -52,10 +65,13 @@ struct AnimationState {
 ///
 /// Contrary to static meshes, animated meshes are *never* instanced: every
 /// instance owns its own deformed vertex buffers and its own model matrix.
+/// They must also carry every attribute, because the deformation stages read
+/// and write each per-attribute stream (see `pipeline::vertex_streams`).
 ///
 /// Bind groups are deferred.  Mesh creation therefore needs no pipeline layout.
-/// - the model-matrix group is created by [`Self::ensure_bound`] 
+/// - the model-matrix group is created by [`Self::ensure_bound`]
 /// - the dispatch groups by [`Self::ensure_deformation_bound`].
+/// - the draw binding plan by [`Self::ensure_pipelines`].
 #[derive(Debug)]
 pub struct AnimatedMesh {
     geometry: Arc<GpuSkinnedMesh>,
@@ -71,6 +87,8 @@ pub struct AnimatedMesh {
 
     model_matrix_buffer: wgpu::Buffer,
     model_matrix_bg: Option<wgpu::BindGroup>,
+    /// Draw state materialized by `DrawList::ensure_pipelines`.
+    binding_plan: Option<VertexBindingPlan>,
 }
 
 impl AnimatedMesh {
@@ -113,6 +131,7 @@ impl AnimatedMesh {
             animation,
             model_matrix_buffer,
             model_matrix_bg: None,
+            binding_plan: None,
         })
     }
 
@@ -142,12 +161,22 @@ impl AnimatedMesh {
     /// Idempotent. No-op for rigs without a deformation stage.
     ///
     /// Must run before the compute pass records [`Self::record_deformation`].
+    ///
+    /// Panic
+    /// ---
+    /// Panics if animated meshes does not carry every attribute, because the
+    /// deformation stages read and write each per-attribute stream.
     pub(crate) fn ensure_deformation_bound(
         &mut self,
         device: &wgpu::Device,
         bindings: &impl ComputeDispatchBindingSource,
     ) {
         let Some(animation) = &mut self.animation else { return };
+
+        assert!(
+            self.geometry.streams.is_full(),
+            "creating a deformation bind group requires a full vertex streams descriptor"
+        );
 
         if self.stages.morphs() && animation.morph_dispatch_bg.is_none() {
             let target = self
@@ -159,17 +188,25 @@ impl AnimatedMesh {
                 .as_ref()
                 .expect("a morphing plan allocates morph output buffers");
 
+            // Group 1: rest-pose streams in (bindings 0..4), morph outputs
+            // (bindings 5..9).
+            let mut entries: Vec<wgpu::BindGroupEntry<'_>> = VertexAttribute::ALL
+                .iter()
+                .enumerate()
+                .map(|(slot, _)| Self::storage_entry(slot as u32, &self.geometry.restpose_slot_buffers[slot]))
+                .collect();
+            entries.extend(
+                morph_out.iter().enumerate().map(|(slot, buffer)| {
+                    Self::storage_entry(OUTPUT_BINDING_OFFSET + slot as u32, buffer)
+                }),
+            );
+
             let group1 = bindings.create_dispatch_bind_group(
                 device,
                 ComputePipelineKey::GpuVertexMorphing,
                 "morphing dispatch bind group 1",
                 0,
-                &[
-                    Self::storage_entry(0, &self.geometry.restpose_vertex_buffer[0]),
-                    Self::storage_entry(1, &self.geometry.restpose_vertex_buffer[1]),
-                    Self::storage_entry(2, &morph_out[0]),
-                    Self::storage_entry(3, &morph_out[1]),
-                ],
+                &entries,
             );
             let group2 = bindings.create_dispatch_bind_group(
                 device,
@@ -194,23 +231,32 @@ impl AnimatedMesh {
                 .skinning_buffer
                 .as_ref()
                 .expect("a skinning plan requires per-vertex skinning attributes");
-            let (input_position, input_attribute) = match &animation.morph_out {
-                Some(morph_out) => (&morph_out[0], &morph_out[1]),
-                None => (&self.geometry.restpose_vertex_buffer[0], &self.geometry.restpose_vertex_buffer[1]),
+
+            let input: &SlotBuffers = match &animation.morph_out {
+                Some(morph_out) => morph_out,
+                None => &self.geometry.restpose_slot_buffers,
             };
+
+            // Group 1: input streams (bindings 0..4), skin outputs (5..9),
+            // bones (10).
+            let mut entries: Vec<wgpu::BindGroupEntry<'_>> = VertexAttribute::ALL
+                .iter()
+                .enumerate()
+                .map(|(slot, _)| Self::storage_entry(slot as u32, &input[slot]))
+                .collect();
+            entries.extend(
+                skin_out.iter().enumerate().map(|(slot, buffer)| {
+                    Self::storage_entry(OUTPUT_BINDING_OFFSET + slot as u32, buffer)
+                }),
+            );
+            entries.push(Self::storage_entry(BONES_BINDING, skinning_buffer));
 
             animation.skin_dispatch_bg = Some(bindings.create_dispatch_bind_group(
                 device,
                 ComputePipelineKey::GpuSkinning,
                 "skinning dispatch bind group",
                 0,
-                &[
-                    Self::storage_entry(0, input_position),
-                    Self::storage_entry(1, input_attribute),
-                    Self::storage_entry(2, &skin_out[0]),
-                    Self::storage_entry(3, &skin_out[1]),
-                    Self::storage_entry(4, skinning_buffer),
-                ],
+                &entries,
             ));
         }
     }
@@ -237,27 +283,27 @@ impl AnimatedMesh {
         })
     }
 
+    /// Allocate the per-attribute deformed buffers of one stage.
+    ///
+    /// Every stage output is a complete stream set (one buffer per attribute,
+    /// sized by the attribute), so the rasterizer binds whichever stage ran
+    /// last as a whole (see [`FinalBuffer`]).
     fn create_deformed_buffers(
         device: &wgpu::Device,
         vertex_count: u32,
         stage: &str,
-    ) -> [wgpu::Buffer; 2] {
+    ) -> SlotBuffers {
         let vertex_count = u64::from(vertex_count);
-        let position_label = format!("{stage} deformed position");
-        let attribute_label = format!("{stage} deformed attribute");
-        let position = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(&position_label),
-            size: vertex_count * std::mem::size_of::<VertexBufferPosition>() as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let attribute = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(&attribute_label),
-            size: vertex_count * std::mem::size_of::<VertexBufferOthers>() as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        [position, attribute]
+        std::array::from_fn(|slot| {
+            let attribute = VertexAttribute::ALL[slot];
+            let label = format!("{stage} deformed {attribute:?}");
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(&label),
+                size: vertex_count * attribute.size(),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            })
+        })
     }
 
     fn storage_entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
@@ -283,18 +329,19 @@ impl AnimatedMesh {
     /// Vertex stream the rasterizer reads.
     pub fn final_buffer(&self) -> FinalBuffer { self.stages.final_buffer() }
 
-    /// Rest-pose vertex streams, for read-only inspection and tests.
-    pub fn restpose_vertex_buffers(&self) -> &[wgpu::Buffer] {
-        &self.geometry.restpose_vertex_buffer
+    /// Rest-pose per-attribute streams, for read-only inspection and tests.
+    pub fn restpose_slot_buffers(&self) -> &SlotBuffers {
+        &self.geometry.restpose_slot_buffers
     }
 
     /// Number of per-instance deformed buffers allocated by this mesh.
     ///
-    /// Two per stage: one position stream and one attribute stream.
+    /// Five per stage: one per attribute slot.
     pub fn deformed_buffer_count(&self) -> usize {
+        const SLOT_COUNT: usize = VertexAttribute::ATTRIBUTE_COUNT;
         self.animation.as_ref().map_or(0, |animation| {
-            animation.morph_out.as_ref().map_or(0, |_| 2)
-                + animation.skin_out.as_ref().map_or(0, |_| 2)
+            animation.morph_out.as_ref().map_or(0, |_| SLOT_COUNT)
+                + animation.skin_out.as_ref().map_or(0, |_| SLOT_COUNT)
         })
     }
 
@@ -408,9 +455,10 @@ impl AnimatedMesh {
 }
 
 impl Mesh for AnimatedMesh {
-    fn get_vertex_buffer(&self) -> &[wgpu::Buffer] {
+    fn vertex_streams(&self) -> VertexStreamsDescriptor { self.geometry.streams }
+    fn slot_buffers(&self) -> &[wgpu::Buffer] {
         match self.stages.final_buffer() {
-            FinalBuffer::Restpose => self.geometry.restpose_vertex_buffer.as_slice(),
+            FinalBuffer::Restpose => self.geometry.restpose_slot_buffers.as_slice(),
             FinalBuffer::MorphOut => self
                 .animation
                 .as_ref()
@@ -427,7 +475,6 @@ impl Mesh for AnimatedMesh {
     }
     fn get_vertex_draw_count(&self) -> u32 { self.geometry.vertex_draw_count }
     fn get_index_buffer(&self) -> Option<&wgpu::Buffer> { self.geometry.index_buffer.as_ref() }
-    fn get_vertex_type(&self) -> VertexType { VertexType::Basic }
 }
 
 impl DrawableMesh for AnimatedMesh {
@@ -438,6 +485,25 @@ impl DrawableMesh for AnimatedMesh {
     }
     fn get_instance_range(&self) -> std::ops::Range<u32> { 0..1 }
     fn get_material(&self) -> &PBRMaterial { &self.material }
+
+    fn ensure_pipelines(
+        &mut self,
+        device: &wgpu::Device,
+        library: &mut PipelineLibrary,
+        program: PipelineKey,
+    ) {
+        if self.binding_plan.as_ref().is_some_and(|plan| plan.program == program) {
+            return;
+        }
+        let plan = ensure_binding_plan(self, device, library, program);
+        self.binding_plan = Some(plan);
+    }
+
+    fn binding_plan(&self) -> &VertexBindingPlan {
+        self.binding_plan.as_ref().expect(
+            "binding plan is not initialized: call `DrawList::ensure_pipelines` before drawing",
+        )
+    }
 }
 
 #[cfg(test)]

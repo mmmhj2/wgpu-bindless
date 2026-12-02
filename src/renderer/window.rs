@@ -5,10 +5,7 @@ use winit::window::Window;
 use crate::renderer::{
     drawable::{drawable_mesh_traits::DrawableMesh, immediate_mesh::ImmediateMeshBuilder},
     orchestrator::{RenderOrchestrator, RendererConfig},
-    pipeline::{
-        key::{PipelineKey, VertexLayoutKey},
-        rasterizer_pipeline::UseRasterizerPipeline,
-    },
+    pipeline::key::PipelineKey,
 };
 
 pub trait RendererState: Sized + 'static {
@@ -57,18 +54,14 @@ impl RendererState for DefaultRendererState {
                     mesh_builder.vertex3f([-0.5, -0.5, 1.0]);
                     mesh_builder.color3f([0.0, 0.0, 1.0]);
                     mesh_builder.vertex3f([0.5, -0.5, 1.0]);
-                    let mesh = mesh_builder.commit(
+                    let mut mesh = mesh_builder.commit(
                         gpu.device(),
                         gpu.queue(),
                         scene.mesh_layout,
                     );
 
                     scene.bind_globals(gpu.device(), gpu.queue(), render_pass);
-                    render_pass.set_rasterizer_pipeline(scene.pipelines.get_or_create(
-                        gpu.device(),
-                        PipelineKey::Default,
-                        VertexLayoutKey::BASIC,
-                    ));
+                    mesh.ensure_pipelines(gpu.device(), scene.pipelines, PipelineKey::Default);
                     mesh.draw(render_pass);
                 },
             );

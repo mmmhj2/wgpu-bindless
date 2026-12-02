@@ -1,7 +1,15 @@
 use crate::renderer::{
     animation::AnimationManager,
-    drawable::{drawable_mesh_traits::DrawableMesh, skinned_mesh::AnimatedMesh, static_mesh_batch::StaticMeshBatch},
-    pipeline::compute_library::{ComputeDispatchBindingSource, ComputePipelineLibrary},
+    drawable::{
+        drawable_mesh_traits::{DrawableMesh, Mesh},
+        skinned_mesh::AnimatedMesh,
+        static_mesh_batch::StaticMeshBatch,
+    },
+    pipeline::{
+        compute_library::{ComputeDispatchBindingSource, ComputePipelineLibrary},
+        key::PipelineKey,
+        library::PipelineLibrary,
+    },
     resources::mesh_layout::ModelMatrixBindingSource,
 };
 
@@ -99,7 +107,36 @@ impl DrawList {
         self
     }
 
+    /// Materialize every drawable's binding plan under `program`.
+    ///
+    /// Walks both lists, looks up (or creates) the pipeline each mesh's
+    /// streams need, and collects one buffer binding per pipeline slot.
+    ///
+    /// Idempotent per program. Must run before [`Self::draw`]. Drawing a mesh
+    /// without a plan panics.
+    /// 
+    /// TODO: sort and bucket draw calls and produce a `DrawableList` instead of
+    /// mutating the draw list.
+    pub fn ensure_pipelines(
+        &mut self,
+        device: &wgpu::Device,
+        library: &mut PipelineLibrary,
+        program: PipelineKey,
+    ) -> &mut Self {
+        for batch in &mut self.static_opaque_batch {
+            batch.ensure_pipelines(device, library, program);
+        }
+        for mesh in &mut self.skinned_opaque {
+            mesh.ensure_pipelines(device, library, program);
+        }
+        self
+    }
+
     /// Issue draw calls to draw this list.
+    ///
+    /// Every drawable binds its own pipeline and per-slot buffers through its
+    /// materialized binding plan, so no manual pipeline selection is needed
+    /// before this call. See [`Self::ensure_pipelines`].
     ///
     /// TODO: no culling of any kind happens before recording: every batch and
     /// every skinned mesh is drawn regardless of visibility. Add CPU frustum
@@ -108,8 +145,8 @@ impl DrawList {
     /// 
     /// Panic
     /// ---
-    /// Panics if any draw calls panic. Drawing meshes that are not bound will
-    /// panic.
+    /// Panics if any draw calls panic. Drawing meshes that are not bound, or
+    /// drawing without a binding plan, will panic.
     pub fn draw(&self, draw_type: DrawableType, rp: &mut wgpu::RenderPass) {
         match draw_type {
             DrawableType::OpaqueStatic => {

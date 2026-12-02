@@ -2,10 +2,15 @@ use std::sync::Arc;
 
 use crate::renderer::{
     drawable::{
-        drawable_mesh_traits::{DrawableMesh, Mesh},
+        drawable_mesh_traits::{DrawableMesh, Mesh, ensure_binding_plan},
         static_mesh::StaticMesh,
     },
-    pipeline::pbr_material::PBRMaterial,
+    pipeline::{
+        key::PipelineKey,
+        library::PipelineLibrary,
+        pbr_material::PBRMaterial,
+        vertex_streams::{VertexBindingPlan, VertexStreamsDescriptor},
+    },
     resources::mesh_layout::ModelMatrixBindingSource,
     upload::{buffer::upload_buffer, error::UploadError},
 };
@@ -21,7 +26,8 @@ const MODEL_MATRIX_SIZE: u64 = std::mem::size_of::<[[f32; 4]; 4]>() as u64;
 /// buffer and are indexed by `@builtin(instance_index)`.
 ///
 /// Creation of the group-3 bind group that exposes that buffer is deferred to
-/// [`crate::renderer::drawable::draw_list::DrawList::ensure_bound`].
+/// [`crate::renderer::drawable::draw_list::DrawList::ensure_bound`], and the
+/// binding plan to [`crate::renderer::drawable::draw_list::DrawList::ensure_pipelines`].
 ///
 /// Only opaque and alpha-mask primitives may use this type. Alpha-blended
 /// transparent instances must not be grouped into a batch and must be sorted
@@ -34,6 +40,8 @@ pub struct StaticMeshBatch {
     // and future per-frame updates straightforward.
     model_matrix_buffer: wgpu::Buffer,
     model_matrix_bind_group: Option<wgpu::BindGroup>,
+    /// Draw state materialized by `DrawList::ensure_pipelines`.
+    binding_plan: Option<VertexBindingPlan>,
     instance_count: u32,
 }
 
@@ -83,6 +91,7 @@ impl StaticMeshBatch {
             mesh,
             model_matrix_buffer,
             model_matrix_bind_group: None,
+            binding_plan: None,
             instance_count,
         })
     }
@@ -115,17 +124,13 @@ impl StaticMeshBatch {
 }
 
 impl Mesh for StaticMeshBatch {
-    fn get_vertex_buffer(&self) -> &[wgpu::Buffer] {
-        self.mesh.get_vertex_buffer()
-    }
+    fn vertex_streams(&self) -> VertexStreamsDescriptor { self.mesh.vertex_streams() }
+    fn slot_buffers(&self) -> &[wgpu::Buffer] { self.mesh.slot_buffers() }
     fn get_vertex_draw_count(&self) -> u32 {
         self.mesh.get_vertex_draw_count()
     }
     fn get_index_buffer(&self) -> Option<&wgpu::Buffer> {
         self.mesh.get_index_buffer()
-    }
-    fn get_vertex_type(&self) -> super::vertex_types::VertexType {
-        self.mesh.get_vertex_type()
     }
 }
 
@@ -140,5 +145,24 @@ impl DrawableMesh for StaticMeshBatch {
     }
     fn get_instance_range(&self) -> std::ops::Range<u32> {
         0..self.instance_count
+    }
+
+    fn ensure_pipelines(
+        &mut self,
+        device: &wgpu::Device,
+        library: &mut PipelineLibrary,
+        program: PipelineKey,
+    ) {
+        if self.binding_plan.as_ref().is_some_and(|plan| plan.program == program) {
+            return;
+        }
+        let plan = ensure_binding_plan(self, device, library, program);
+        self.binding_plan = Some(plan);
+    }
+
+    fn binding_plan(&self) -> &VertexBindingPlan {
+        self.binding_plan.as_ref().expect(
+            "binding plan is not initialized: call `DrawList::ensure_pipelines` before drawing",
+        )
     }
 }

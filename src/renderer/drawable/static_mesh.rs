@@ -1,7 +1,7 @@
 use crate::{
     renderer::{
-        drawable::{drawable_mesh_traits::Mesh, vertex_types::VertexType},
-        pipeline::pbr_material::PBRMaterial,
+        drawable::drawable_mesh_traits::Mesh,
+        pipeline::{pbr_material::PBRMaterial, vertex_streams::VertexStreamsDescriptor},
         upload::gpu_mesh::GpuStaticMesh,
     }
 };
@@ -22,10 +22,10 @@ impl StaticMesh {
 }
 
 impl Mesh for StaticMesh {
-    fn get_vertex_buffer(&self) -> &[wgpu::Buffer] { &self.geometry.vertex_buffers }
+    fn vertex_streams(&self) -> VertexStreamsDescriptor { self.geometry.streams }
+    fn slot_buffers(&self) -> &[wgpu::Buffer] { &self.geometry.slot_buffers }
     fn get_vertex_draw_count(&self) -> u32 { self.geometry.vertex_draw_count }
     fn get_index_buffer(&self) -> Option<&wgpu::Buffer> { self.geometry.index_buffer.as_ref() }
-    fn get_vertex_type(&self) -> VertexType { VertexType::Basic }
 }
 
 #[cfg(test)]
@@ -47,12 +47,25 @@ mod test {
         let asset = GltfImporter::import_from_gltf_primitive(&mut importer, &primitive, &buffers).expect("primitive import should succeed");
 
         // Four vertices for each face.
-        assert_eq!(asset.vp.len(), 4 * 6);
-        assert_eq!(asset.vp.len(), asset.va.len());
+        assert_eq!(asset.position.len(), 4 * 6);
+        // Every present column carries one entry per position.
+        for (label, column) in [
+            ("color", asset.color.as_ref().map(Vec::len)),
+            ("normal", asset.normal.as_ref().map(Vec::len)),
+            ("tangent", asset.tangent.as_ref().map(Vec::len)),
+            ("uv0", asset.uv0.as_ref().map(Vec::len)),
+        ] {
+            if let Some(len) = column {
+                assert_eq!(len, asset.position.len(), "the {label} column must match the position count");
+            }
+        }
         // Every face has two triangles and therefore six vertices.
         assert_eq!(asset.vi.as_ref().expect("Cannot find index buffer.").len(), 2 * 6 * 3);
-        println!("Vertex positions: {:?}", &asset.vp);
-        println!("Vertex attributes: {:?}", &asset.va);
+        println!("Vertex positions: {:?}", &asset.position);
+        println!("Vertex colors: {:?}", &asset.color);
+        println!("Vertex normals: {:?}", &asset.normal);
+        println!("Vertex tangents: {:?}", &asset.tangent);
+        println!("UV0: {:?}", &asset.uv0);
         println!("Indices: {:?}", &asset.vi);
     }
 }

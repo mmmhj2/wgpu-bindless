@@ -1,13 +1,31 @@
 use std::ops::Range;
 
-use crate::renderer::{drawable::vertex_types::VertexType, pipeline::pbr_material::PBRMaterial, resources::mesh_layout::ModelMatrixBindingSource, upload::buffer::upload_buffer};
+use crate::renderer::{
+    pipeline::{
+        key::PipelineKey,
+        library::PipelineLibrary,
+        pbr_material::PBRMaterial,
+        rasterizer_pipeline::UseRasterizerPipeline,
+        vertex_streams::{build_binding_slots, VertexBindingPlan, VertexStreamsDescriptor},
+    },
+    resources::mesh_layout::ModelMatrixBindingSource,
+    upload::buffer::upload_buffer,
+};
 
+/// Read-only geometry view of a drawable.
 pub trait Mesh {
-    /// Get a slice of references to all vertex attribute buffers.
-    /// 
-    /// The binding of these buffers into the render pass is specified
-    /// by the `VertexType` of the current mesh.
-    fn get_vertex_buffer(&self) -> &[wgpu::Buffer];
+    /// Which vertex attributes this mesh carries.
+    ///
+    /// The descriptor decides which pipeline the mesh needs; see
+    /// [`crate::renderer::pipeline::vertex_streams`].
+    fn vertex_streams(&self) -> VertexStreamsDescriptor;
+
+    /// Complete per-attribute slot buffers, in canonical attribute order.
+    ///
+    /// Slots the mesh does not carry hold a small dummy buffer repeating the
+    /// attribute's default value, so the array is always complete. Binding
+    /// plans select from it, mirroring the pipeline's slot order.
+    fn slot_buffers(&self) -> &[wgpu::Buffer];
 
     /// Query how many vertices should be drawn for the mesh.
     /// 
@@ -20,11 +38,23 @@ pub trait Mesh {
     /// For non-indexed meshes, None is returned.
     /// In which case the draw call should not be indexed either.
     fn get_index_buffer(&self) -> Option<&wgpu::Buffer>;
+}
 
-    /// Get the vertex type of the mesh.
-    /// Currently unused.
-    #[allow(unused)]
-    fn get_vertex_type(&self) -> VertexType;
+pub(crate) fn ensure_binding_plan(
+    mesh: &impl Mesh,
+    device: &wgpu::Device,
+    library: &mut PipelineLibrary,
+    program: PipelineKey,
+) -> VertexBindingPlan {
+    let input = library.vertex_input(program);
+    let pipeline = library
+        .get_or_create(device, program, mesh.vertex_streams())
+        .clone();
+    VertexBindingPlan {
+        program,
+        pipeline,
+        slots: build_binding_slots(&input, mesh.slot_buffers()),
+    }
 }
 
 pub trait DrawableMesh : Mesh {
@@ -46,20 +76,42 @@ pub trait DrawableMesh : Mesh {
     /// Get the material description of the mesh.
     fn get_material(&self) -> &PBRMaterial;
 
+    /// Materialize (or re-select) the binding plan for `program`.
+    ///
+    /// Idempotent per program, and re-ensuring the same program is a no-op.
+    /// 
+    /// Must run before [`Self::draw`], like the bind-group ensure steps.
+    /// The normal entry point is
+    /// [`crate::renderer::drawable::draw_list::DrawList::ensure_pipelines`].
+    fn ensure_pipelines(
+        &mut self,
+        device: &wgpu::Device,
+        library: &mut PipelineLibrary,
+        program: PipelineKey,
+    );
+
+    /// The materialized binding plan.
+    ///
+    /// Panic
+    /// ---
+    /// Panics if [`Self::ensure_pipelines`] has not run yet.
+    fn binding_plan(&self) -> &VertexBindingPlan;
+
     /// Record draw calls into the given render pass.
     /// 
-    /// Set up per-object bind groups and immediates, bind vertex and index
-    /// buffer, and record the draw call.
-    /// 
-    /// To actually get the draw call correct, you must bind correct pipelines
-    /// to the render pass before drawing the mesh proper.
+    /// The plan carries the pipeline selected for this mesh's vertex streams
+    /// and one buffer binding per pipeline slot, which supersedes the old
+    /// index-based binding. Per-object bind groups and immediates are set up
+    /// here as well.
     fn draw(&self, rp: &mut wgpu::RenderPass) -> () {
+        let plan = self.binding_plan();
+
+        rp.set_rasterizer_pipeline(&plan.pipeline);
         rp.set_bind_group(3, Some(self.get_model_matrix_bind_group()), &[]);
         rp.set_immediates(0, &self.get_material().as_u8_arr());
 
-        let vbs = self.get_vertex_buffer();
-        for (i, b) in vbs.iter().enumerate() {
-            rp.set_vertex_buffer(i as u32, b.slice(..));
+        for (slot, binding) in plan.slots.iter().enumerate() {
+            rp.set_vertex_buffer(slot as u32, binding.slice(..));
         }
 
         if let Some(ib) = self.get_index_buffer() {
