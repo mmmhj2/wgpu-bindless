@@ -77,42 +77,35 @@
 //! Plan for implementation
 //! ---
 //! 
-//! 1. (Landed.) Flesh out this module. Finalize design for VS and VI
-//!    descriptors, and implement their methods.
-//! 2. Replace old vertex layout. Rewrite mesh asset and pipeline library.
-//!    Migrate to one buffer per attribute design, and add dummy buffer for
-//!    missing attributes.
-//! 3. Rewrite draw list interface. Add `ensure_pipelines` method to create
-//!    pipeline objects according to vertex streams. Supersede old index-based
-//!    binding with stream-based binding.
-//! 
 //! After stablization, consider:
 //! - Reintroducing partially interleaved streams. Refer to Unity
 //!   `VertexAttributeDescriptor`.
 //! - Add more variety for vertex formats, such as 16-bit floats.
 //! - How to integrate these changes with the animation system.
 
+use crate::renderer::pipeline::{key::PipelineKey, rasterizer_pipeline::RasterizerPipeline};
+
 /// One vertex attribute recognized by the vertex stream encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum VertexAttribute {
     /// Object-space vertex position.
-    Position,
+    Position = 1,
     /// Vertex color in RGBA.
     ///
     /// Defaulted vertex color is white.
-    Color,
+    Color = 2,
     /// Object-space vertex normal.
     ///
     /// Defaulted vertex normal is the zero vector.
-    Normal,
+    Normal = 3,
     /// Object-space vertex tangent, with the `w` component carrying handedness.
     ///
     /// Defaulted vertex tangent is the zero vector with handedness `1.0`.
-    Tangent,
+    Tangent = 4,
     /// Texture coordinate channel 0.
     ///
     /// Defaulted UV0 is the zero vector.
-    Texcoord0,
+    Texcoord0 = 5,
 }
 
 impl VertexAttribute {
@@ -129,21 +122,12 @@ impl VertexAttribute {
     pub const ATTRIBUTE_COUNT: usize = 5;
 
     /// Bit of this attribute inside a descriptor.
-    const fn bit(self) -> u8 { 1 << (self as u8) }
+    const fn bit(self) -> u8 { 1 << (self as u8 - 1) }
 
-    /// Shader location this attribute is bound at.
-    /// 
-    /// TODO: make this dynamically set for each shader in
-    /// [`VertexInputDescriptor`] and de-hardcode.
-    pub const fn shader_location(self) -> u32 {
-        match self {
-            Self::Position => 0,
-            Self::Color => 1,
-            Self::Normal => 2,
-            Self::Tangent => 3,
-            Self::Texcoord0 => 4,
-        }
-    }
+    /// Index of this attribute inside per-attribute tables, in [`Self::ALL`]
+    /// order. `0` is reserved, so the table index is the discriminant minus
+    /// one.
+    pub const fn index(self) -> usize { self as usize - 1 }
 
     /// Vertex format of this attribute's stream.
     /// 
@@ -176,24 +160,6 @@ impl VertexAttribute {
 
 /// Every attribute bit set, the `FULL` descriptor masks.
 const ALL_BITS: u8 = ((1 << VertexAttribute::ATTRIBUTE_COUNT) - 1) as u8;
-
-/// One `wgpu::VertexAttribute` per slot.
-const SLOT_ATTRIBUTES: [[wgpu::VertexAttribute; 1]; VertexAttribute::ATTRIBUTE_COUNT] = [
-    [slot_attribute(VertexAttribute::Position)],
-    [slot_attribute(VertexAttribute::Color)],
-    [slot_attribute(VertexAttribute::Normal)],
-    [slot_attribute(VertexAttribute::Tangent)],
-    [slot_attribute(VertexAttribute::Texcoord0)],
-];
-
-/// The single attribute descriptor of one slot.
-const fn slot_attribute(attribute: VertexAttribute) -> wgpu::VertexAttribute {
-    wgpu::VertexAttribute {
-        format: attribute.format(),
-        offset: 0,
-        shader_location: attribute.shader_location(),
-    }
-}
 
 /// What vertex attributes a mesh (or an instance of one) carries.
 /// 
@@ -245,12 +211,12 @@ impl VertexStreamsDescriptor {
     }
 
     /// Whether the mesh carries `attribute`.
-    pub fn contains(self, attribute: VertexAttribute) -> bool {
+    pub fn contains(&self, attribute: VertexAttribute) -> bool {
         self.bits & attribute.bit() != 0
     }
 
-    /// Carried attributes, in the canonical slot order.
-    pub fn iter(self) -> impl Iterator<Item = VertexAttribute> {
+    /// Carried attributes, in no particular order.
+    pub fn iter(&self) -> impl Iterator<Item = VertexAttribute> {
         VertexAttribute::ALL
             .iter()
             .copied()
@@ -258,70 +224,105 @@ impl VertexStreamsDescriptor {
     }
 
     /// Number of carried attributes.
-    pub fn count(self) -> usize { self.bits.count_ones() as usize }
+    pub fn count(&self) -> usize { self.bits.count_ones() as usize }
 
     /// Whether no attribute is carried at all.
-    pub fn is_empty(self) -> bool { self.bits == 0 }
+    pub fn is_empty(&self) -> bool { self.bits == 0 }
 
     /// Whether every attribute is carried.
-    pub fn is_full(self) -> bool { self == Self::FULL }
-
-    /// Whether the mesh carries every attribute `input` consumes.
-    ///
-    /// A non-matching pair is still drawable. The predicate is therefore
-    /// advisory only, and tests, logs and capability checks use it.
-    pub fn matches(self, input: &VertexInputDescriptor) -> bool {
-        input.iter().all(|attribute| self.contains(attribute))
-    }
+    pub fn is_full(&self) -> bool { *self == Self::FULL }
 }
 
 /// What vertex attributes a pipeline (or a recipe thereof) consumes.
-/// 
-/// TODO: add dynamic shader location selection
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VertexInputDescriptor {
-    bits: u8,
+    slots: [Option<VertexAttribute>; 8]
 }
 
 impl VertexInputDescriptor {
     /// The program consumes no vertex attribute.
-    pub const EMPTY: Self = Self { bits: 0 };
+    pub const EMPTY: Self = Self { slots: [None; 8] };
 
-    /// The program consumes every attribute.
-    pub const FULL: Self = Self { bits: ALL_BITS };
+    /// Append a new vertex attribute to a given slot.
+    pub fn with(mut self, attribute: VertexAttribute, slot: usize) -> Self {
+        self.slots[slot] = Some(attribute);
+        self
+    }
 
-    /// Input that consumes exactly `attributes`.
-    pub fn from_attributes(attributes: impl IntoIterator<Item = VertexAttribute>) -> Self {
-        attributes.into_iter().fold(Self::EMPTY, |input, attribute| {
-            Self {
-                bits: input.bits | attribute.bit(),
+    /// Clear the vertex attribute assigned to the given slot.
+    pub fn without(mut self, slot: usize) -> Self {
+        self.slots[slot] = None;
+        self
+    }
+
+    /// Whether the mesh stream carries every attribute the input consumes.
+    ///
+    /// A non-matching pair is still drawable. The predicate is therefore
+    /// advisory only, and tests, logs and capability checks use it.
+    pub fn matches(&self, streams: &VertexStreamsDescriptor) -> bool {
+        self.slots.iter().all(
+            |&opt| match opt {
+                Some(attribute) => streams.contains(attribute),
+                None => true
             }
-        })
+        )
     }
 
     /// Whether the program consumes `attribute`.
-    pub fn needs(self, attribute: VertexAttribute) -> bool {
-        self.bits & attribute.bit() != 0
-    }
-
-    /// Consumed attributes, in the canonical slot order.
-    pub fn iter(self) -> impl Iterator<Item = VertexAttribute> {
-        VertexAttribute::ALL
-            .iter()
-            .copied()
-            .filter(move |&attribute| self.needs(attribute))
-    }
-
-    /// Number of consumed attributes.
-    pub fn count(self) -> usize { self.bits.count_ones() as usize }
+    pub fn needs(&self, attribute: VertexAttribute) -> bool { self.slots.contains(&Some(attribute)) }
 
     /// Whether the program consumes no attribute at all.
-    pub fn is_empty(self) -> bool { self.bits == 0 }
+    pub fn is_empty(&self) -> bool { self.slots.iter().all(|&opt| opt.is_none()) }
+
+    /// Consumed attributes with their shader locations, in location order.
+    fn iter(&self) -> impl Iterator<Item = (u32, VertexAttribute)> {
+        self.slots.iter().enumerate().filter_map(
+            |(location, slot)| slot.map(|attribute| (location as u32, attribute))
+        )
+    }
+}
+
+impl Default for VertexInputDescriptor {
+    /// Default input descriptor, used for the Cook-Torrance PBR pipeline.
+    fn default() -> Self {
+        Self { slots: [
+            Some(VertexAttribute::Position),
+            Some(VertexAttribute::Color),
+            Some(VertexAttribute::Normal),
+            Some(VertexAttribute::Tangent),
+            Some(VertexAttribute::Texcoord0),
+            None, None, None
+        ] }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PipelineVertexBufferLayout {
+    pub stride: u64,
+    pub format: wgpu::VertexFormat,
+    pub location: u32
+}
+
+impl PipelineVertexBufferLayout {
+    pub fn as_vertex_attribute(&self) -> wgpu::VertexAttribute {
+        wgpu::VertexAttribute {
+            format: self.format,
+            offset: 0,
+            shader_location: self.location,
+        }
+    }
+
+    pub fn as_vertex_buffer_layout<'a>(&self, attributes: &'a [wgpu::VertexAttribute]) -> wgpu::VertexBufferLayout<'a> {
+        wgpu::VertexBufferLayout {
+            array_stride: self.stride,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes,
+        }
+    }
 }
 
 /// Build the vertex state of a pipeline from a program's input and a mesh's
-/// streams: one buffer layout per consumed attribute, in the canonical slot
-/// order.
+/// streams.
 ///
 ///  - Attributes both sides have become regular slots.
 ///  - Attributes the program consumes but the mesh lacks become **dummy
@@ -333,20 +334,43 @@ impl VertexInputDescriptor {
 pub fn build_vertex_buffer_layouts(
     input: &VertexInputDescriptor,
     streams: &VertexStreamsDescriptor,
-) -> Vec<wgpu::VertexBufferLayout<'static>> {
-    input
-        .iter()
-        .map(|attribute| {
-            let array_stride = if streams.contains(attribute) {
-                attribute.size()
-            } else {
-                0
-            };
-            wgpu::VertexBufferLayout {
-                array_stride,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &SLOT_ATTRIBUTES[attribute as usize],
-            }
-        })
-        .collect()
+) -> Vec<PipelineVertexBufferLayout> {
+    input.iter().map(|(location, attribute)| {
+        let stride = if streams.contains(attribute) {
+            attribute.size()
+        } else {
+            0
+        };
+        PipelineVertexBufferLayout { stride, format: attribute.format(), location }
+    }).collect()
+}
+
+/// Buffer array covering every attribute slot, in [`VertexAttribute::ALL`]
+/// order.
+pub type SlotBuffers = [wgpu::Buffer; VertexAttribute::ATTRIBUTE_COUNT];
+
+/// Materialized draw state of one drawable.
+#[derive(Debug, Clone)]
+pub struct VertexBindingPlan {
+    /// Program the plan was ensured for. Re-ensuring another program rebuilds
+    /// the plan.
+    pub program: PipelineKey,
+    /// Pipeline for `(program, streams)`, created on demand by the library.
+    pub pipeline: RasterizerPipeline,
+    /// Slot bindings, parallel to the pipeline's vertex buffer layouts.
+    pub slots: Vec<wgpu::Buffer>,
+}
+
+pub fn build_binding_slots(
+    input: &VertexInputDescriptor,
+    slot_buffers: &[wgpu::Buffer],
+) -> Vec<wgpu::Buffer> {
+    debug_assert_eq!(
+        slot_buffers.len(),
+        VertexAttribute::ATTRIBUTE_COUNT,
+        "slot buffers must cover every attribute slot"
+    );
+    input.iter().map(|(_, attribute)| {
+        slot_buffers[attribute.index()].clone()
+    }).collect()
 }
