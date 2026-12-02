@@ -10,7 +10,6 @@ mod test {
         asset::asset_types::{
             animation_asset::{MorphTarget, VertexMorphTargetAsset},
             texture_asset::{Sampler, TexelData, TextureAsset, TextureDimension, TextureFormat},
-            vertex::VertexBufferPosition,
         },
         renderer::{
             context::gpu_context::GpuContext,
@@ -111,7 +110,7 @@ mod test {
         weights: SampledTextureHandle,
         frame: f32,
         channels: u32,
-        positions: &[VertexBufferPosition],
+        positions: &[[f32; 3]],
         attributes: &Attributes,
     ) -> (Vec<[f32; 3]>, Attributes) {
         let device = gpu.device();
@@ -137,7 +136,7 @@ mod test {
 
         // Zero the outputs so a partially written dispatch cannot pass by
         // accidentally matching the input contents.
-        let zero_positions = vec![VertexBufferPosition { position: [0.0; 3] }; positions.len()];
+        let zero_positions = vec![[0.0f32; 3]; positions.len()];
         let zero_attributes = Attributes {
             color: vec![[0.0; 4]; attributes.color.len()],
             normal: vec![[0.0; 3]; attributes.normal.len()],
@@ -227,7 +226,7 @@ mod test {
         device.poll(wgpu::PollType::wait_indefinitely()).expect("device poll should succeed");
 
         let mapped = staging.slice(..).get_mapped_range();
-        let positions: &[VertexBufferPosition] = bytemuck::cast_slice(&mapped[..position_bytes]);
+        let positions: &[[f32; 3]] = bytemuck::cast_slice(&mapped[..position_bytes]);
         let colors: &[[f32; 4]] = bytemuck::cast_slice(&mapped[position_bytes..position_bytes + color_bytes]);
         let normals: &[[f32; 3]] = bytemuck::cast_slice(
             &mapped[position_bytes + color_bytes..position_bytes + color_bytes + normal_bytes],
@@ -240,7 +239,7 @@ mod test {
             &mapped[position_bytes + color_bytes + normal_bytes + tangent_bytes..],
         );
         (
-            positions.iter().map(|position| position.position).collect(),
+            positions.iter().copied().collect(),
             Attributes {
                 color: colors.to_vec(),
                 normal: normals.to_vec(),
@@ -268,8 +267,8 @@ mod test {
         (gpu, bindless, compute)
     }
 
-    fn position(x: f32, y: f32, z: f32) -> VertexBufferPosition {
-        VertexBufferPosition { position: [x, y, z] }
+    fn position(x: f32, y: f32, z: f32) -> [f32; 3] {
+        [x, y, z]
     }
 
     fn attributes(color: [f32; 4], normal: [f32; 3], uv0: [f32; 2], count: usize) -> Attributes {
@@ -492,7 +491,7 @@ mod test {
             &input,
         );
 
-        assert_eq!(positions[0], input_position.position);
+        assert_eq!(positions[0], input_position);
         assert_eq!(deformed.color[0], input.color[0]);
         assert_eq!(deformed.normal[0], input.normal[0]);
         assert_eq!(deformed.tangent[0], input.tangent[0]);

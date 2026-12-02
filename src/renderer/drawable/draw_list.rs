@@ -1,7 +1,7 @@
 use crate::renderer::{
     animation::AnimationManager,
     drawable::{
-        drawable_mesh_traits::{DrawableMesh, Mesh},
+        drawable_mesh_traits::DrawableMesh,
         skinned_mesh::AnimatedMesh,
         static_mesh_batch::StaticMeshBatch,
     },

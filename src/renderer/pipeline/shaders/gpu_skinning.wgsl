@@ -43,12 +43,10 @@ var<storage, read_write> tangent_out: array<Tangent>;
 @group(1) @binding(9)
 var<storage, read_write> uv0_out: array<Uv0>;
 
-struct Bones {
-    indices: vec4<u32>,
-    weights: vec4<f32>
-};
 @group(1) @binding(10)
-var<storage, read> bones: array<Bones>;
+var<storage, read> bone_indices: array<vec4<u32>>;
+@group(1) @binding(11)
+var<storage, read> bone_weights: array<vec4<f32>>;
 
 struct Immediate {
     // Packed texture and sampler index.
@@ -116,7 +114,8 @@ fn cs_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         return;
     }
 
-    let bone = bones[index];
+    let indices = bone_indices[index];
+    let weights = bone_weights[index];
     let rest_position = unpack_vec3(position_in[index].position);
     let rest_normal = unpack_vec3(normal_in[index].normal);
     let rest_tangent = unpack_tangent(tangent_in[index].tangent);
@@ -127,12 +126,12 @@ fn cs_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     var total_weight = 0.0;
 
     for (var i = 0u; i < MAX_INFLUENCES; i = i + 1u) {
-        let weight = bone.weights[i];
+        let weight = weights[i];
         if (weight <= 0.0) {
             continue;
         }
 
-        let matrix = load_joint_matrix(bone.indices[i]);
+        let matrix = load_joint_matrix(indices[i]);
         // Normals and tangents only take the linear (rotation/scale) part; the
         // translation must not be applied to directions.
         let linear = mat3x3<f32>(matrix[0].xyz, matrix[1].xyz, matrix[2].xyz);

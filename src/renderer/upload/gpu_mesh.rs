@@ -39,11 +39,18 @@ pub struct GpuSkinnedMesh {
     pub streams: VertexStreamsDescriptor,
     /// Full per-attribute rest-pose streams, in canonical attribute order.
     pub restpose_slot_buffers: SlotBuffers,
-    /// Joint indices and weights, one
-    /// [`crate::asset::asset_types::vertex::VertexBufferSkinning`] per vertex.
+    /// Bone indices, one `[u32; 4]` per vertex.
+    /// 
+    /// Bound at binding 10 of the skinning shader.
     ///
     /// `None` for a morph-only mesh.
-    pub skinning_buffer: Option<wgpu::Buffer>,
+    pub skinning_indices_buffer: Option<wgpu::Buffer>,
+    /// Bone weights, one `[f32; 4]` per vertex. 
+    /// 
+    /// Bound at binding 11 of the skinning shader.
+    ///
+    /// `None` for a morph-only mesh.
+    pub skinning_weights_buffer: Option<wgpu::Buffer>,
     pub index_buffer: Option<wgpu::Buffer>,
     /// Number of vertices in the rest pose. Drives the compute dispatch size,
     /// which must not be confused with `vertex_draw_count` (an index count).

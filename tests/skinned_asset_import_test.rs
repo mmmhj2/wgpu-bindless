@@ -48,14 +48,19 @@ mod test {
             panic!("'{skinned_name}' is not a skinned mesh asset");
         };
 
-        let skinning = mesh
+        let (bone_indices, bone_weights) = mesh
             .skinning
             .as_ref()
             .expect("a skinned mesh must carry per-vertex skinning data");
         assert_eq!(
-            skinning.len(),
+            bone_indices.len(),
             mesh.restpose.position.len(),
-            "there must be one skinning entry per vertex"
+            "there must be one bone index entry per vertex"
+        );
+        assert_eq!(
+            bone_weights.len(),
+            mesh.restpose.position.len(),
+            "there must be one bone weight entry per vertex"
         );
         assert_eq!(
             mesh.skin.as_deref(),
@@ -68,8 +73,8 @@ mod test {
         );
 
         // The compute shader assumes normalized weights.
-        for entry in skinning {
-            let sum: f32 = entry.bone_weights.iter().sum();
+        for weights in bone_weights {
+            let sum: f32 = weights.iter().sum();
             assert!((sum - 1.0).abs() < 1e-4, "weights must sum to 1, got {sum}");
         }
 
@@ -142,10 +147,11 @@ mod test {
         let AssetData::SkinnedMeshAssetType(mesh) = asset.get_data() else {
             panic!("'{skinned_name}' is not a skinned mesh asset");
         };
-        assert_eq!(
-            mesh.skinning.as_ref().expect("skinning data").len(),
-            mesh.restpose.position.len()
-        );
+        let (bone_indices, _bone_weights) = mesh
+            .skinning
+            .as_ref()
+            .expect("skinning data");
+        assert_eq!(bone_indices.len(), mesh.restpose.position.len());
     }
 
     #[test]
@@ -292,19 +298,25 @@ mod test {
         let mut rest_bounds = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         let mut posed_bounds = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
 
-        let skinning_data = mesh
+        let (bone_indices, bone_weights) = mesh
             .skinning
             .as_ref()
             .expect("a skinned mesh must carry per-vertex skinning data");
-        for (vertex, skinning) in mesh.restpose.position.iter().zip(skinning_data) {
-            let rest = vertex.position;
+        for ((rest, indices), weights) in mesh
+            .restpose
+            .position
+            .iter()
+            .zip(bone_indices.iter())
+            .zip(bone_weights.iter())
+        {
+            let rest = *rest;
             let mut posed = [0.0f32; 3];
             for influence in 0..4 {
-                let weight = skinning.bone_weights[influence];
+                let weight = weights[influence];
                 if weight <= 0.0 {
                     continue;
                 }
-                let matrix = joint_matrix(texels, width, skinning.bone_indices[influence] as usize, 0);
+                let matrix = joint_matrix(texels, width, indices[influence] as usize, 0);
                 let transformed = transform(&matrix, rest);
                 for axis in 0..3 {
                     posed[axis] += weight * transformed[axis];

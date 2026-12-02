@@ -1,5 +1,4 @@
 use cgmath::{InnerSpace, Zero};
-use crate::asset::asset_types::vertex::VertexBufferPosition;
 
 /// Errors from recalculating vertex tangents.
 #[derive(Debug, thiserror::Error)]
@@ -12,7 +11,7 @@ pub enum ReconditionerError {
 
 /// Position and index streams shared by every reconditioning pass.
 pub trait VertexReconditionable {
-    fn get_position_buffer(&self) -> &Vec<VertexBufferPosition>;
+    fn get_position_buffer(&self) -> &Vec<[f32; 3]>;
     fn get_index_buffer(&self) -> Option<&Vec<u32>>;
 }
 
@@ -34,7 +33,7 @@ pub trait NormalRecalculator : VertexReconditionable {
         let positions: Vec<cgmath::Vector3<f32>> = self
             .get_position_buffer()
             .iter()
-            .map(|vertex| vertex.position.into())
+            .map(|position| (*position).into())
             .collect();
 
         let triangles: Vec<[usize; 3]> = match self.get_index_buffer() {
@@ -153,9 +152,9 @@ pub trait TangentRecalculator : VertexReconditionable {
 
         for i in (0..position.len()).step_by(3) {
             let v: [cgmath::Vector3<f32>; 3] = [
-                position[i].position.into(),
-                position[i + 1].position.into(),
-                position[i + 2].position.into()
+                position[i].into(),
+                position[i + 1].into(),
+                position[i + 2].into()
             ];
             let w: [cgmath::Vector2<f32>; 3] = [
                 uv0[i].into(),
@@ -197,9 +196,9 @@ pub trait TangentRecalculator : VertexReconditionable {
 
         for i in (0..index_buffer.len()).step_by(3) {
             let v: [cgmath::Vector3<f32>; 3] = [
-                position[index_buffer[i] as usize].position.into(),
-                position[index_buffer[i + 1] as usize].position.into(),
-                position[index_buffer[i + 2] as usize].position.into()
+                position[index_buffer[i] as usize].into(),
+                position[index_buffer[i + 1] as usize].into(),
+                position[index_buffer[i + 2] as usize].into()
             ];
             let w: [cgmath::Vector2<f32>; 3] = [
                 uv0[index_buffer[i] as usize].into(),
@@ -264,7 +263,7 @@ mod test {
 
     /// Columnar stand-in for a mesh asset.
     struct Dummy {
-        position: Vec<VertexBufferPosition>,
+        position: Vec<[f32; 3]>,
         normal: Vec<[f32; 3]>,
         tangent: Vec<[f32; 4]>,
         uv0: Option<Vec<[f32; 2]>>,
@@ -272,7 +271,7 @@ mod test {
     }
 
     impl VertexReconditionable for Dummy {
-        fn get_position_buffer(&self) -> &Vec<VertexBufferPosition> {
+        fn get_position_buffer(&self) -> &Vec<[f32; 3]> {
             &self.position
         }
         fn get_index_buffer(&self) -> Option<&Vec<u32>> {
@@ -302,9 +301,9 @@ mod test {
     fn dummy_triangle(vi: Option<Vec<u32>>) -> Dummy {
         Dummy {
             position: vec![
-                VertexBufferPosition { position: [0.0, 0.0, 0.0] },
-                VertexBufferPosition { position: [0.0, 1.0, 0.0] },
-                VertexBufferPosition { position: [0.0, 0.0, 1.0] },
+                [0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
             ],
             normal: vec![[1.0, 0.0, 0.0]; 3],
             tangent: vec![[0.0; 4]; 3],
@@ -348,9 +347,9 @@ mod test {
     fn test_normal_recalculator_unindexed() {
         let mut d = Dummy {
             position: vec![
-                VertexBufferPosition { position: [0.0, 0.0, 0.0] },
-                VertexBufferPosition { position: [1.0, 0.0, 0.0] },
-                VertexBufferPosition { position: [0.0, 1.0, 0.0] },
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
             ],
             normal: vec![[0.0; 3]; 3],
             tangent: vec![[0.0; 4]; 3],
@@ -370,9 +369,9 @@ mod test {
     fn test_normal_recalculator_indexed() {
         let mut d = Dummy {
             position: vec![
-                VertexBufferPosition { position: [0.0, 0.0, 0.0] },
-                VertexBufferPosition { position: [1.0, 0.0, 0.0] },
-                VertexBufferPosition { position: [0.0, 1.0, 0.0] },
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
             ],
             normal: vec![[0.0; 3]; 3],
             tangent: vec![[0.0; 4]; 3],
@@ -393,11 +392,11 @@ mod test {
         // The shared vertex must keep the +Z normal because the large face wins.
         let mut d = Dummy {
             position: vec![
-                VertexBufferPosition { position: [0.0, 0.0, 0.0] },
-                VertexBufferPosition { position: [2.0, 0.0, 0.0] },
-                VertexBufferPosition { position: [0.0, 2.0, 0.0] },
-                VertexBufferPosition { position: [0.5, 0.0, 0.0] },
-                VertexBufferPosition { position: [0.0, 0.5, 0.0] },
+                [0.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [0.0, 2.0, 0.0],
+                [0.5, 0.0, 0.0],
+                [0.0, 0.5, 0.0],
             ],
             normal: vec![[0.0; 3]; 5],
             tangent: vec![[0.0; 4]; 5],

@@ -19,14 +19,11 @@ use crate::{
     }
 };
 
-use crate::asset::{
-    asset_types::vertex::VertexBufferPosition,
-    importer::vertex_reconditioner::{TangentRecalculator, VertexReconditionable},
-};
+use crate::asset::importer::vertex_reconditioner::{TangentRecalculator, VertexReconditionable};
 
 /// Immediate-mode mesh builder.
 pub struct ImmediateMeshBuilder {
-    position    : Vec<VertexBufferPosition>,
+    position    : Vec<[f32; 3]>,
     // Always parallel to `position`; whether a column is part of the mesh is
     // decided by the `used_*` flags below.
     color       : Vec<[f32; 4]>,
@@ -131,7 +128,7 @@ impl ImmediateMeshBuilder {
     }
 
     pub fn vertex3f(&mut self, v: [f32; 3]) -> () {
-        self.position.push(VertexBufferPosition { position: v });
+        self.position.push(v);
         self.color.push(self.state_color);
         self.normal.push(self.state_normal);
         self.tangent.push(self.state_tangent);
@@ -236,7 +233,7 @@ impl ImmediateDrawableMesh for ImmediateMeshBuilder {
 }
 
 impl VertexReconditionable for ImmediateMeshBuilder {
-    fn get_position_buffer(&self) -> &Vec<VertexBufferPosition> { &self.position }
+    fn get_position_buffer(&self) -> &Vec<[f32; 3]> { &self.position }
     fn get_index_buffer(&self) -> Option<&Vec<u32>> { None }
 }
 

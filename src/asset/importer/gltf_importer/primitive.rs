@@ -4,7 +4,6 @@ use crate::asset::asset_types::{
     animation_asset::{MorphTarget, VertexMorphTargetAsset, MAX_MORPH_TARGETS},
     deformable_mesh_asset::DeformableMeshAsset,
     static_mesh_asset::{StaticMeshAsset, StaticMeshMaterial},
-    vertex::{VertexBufferPosition, VertexBufferSkinning},
 };
 use crate::asset::importer::vertex_reconditioner::{NormalRecalculator, TangentRecalculator};
 
@@ -57,13 +56,13 @@ impl GltfImporter {
     fn construct_position_buffer (
         primitive: &gltf::Primitive,
         buffers: &[gltf::buffer::Data]
-    ) -> Vec<VertexBufferPosition> {
-        let mut position_buffer: Vec<VertexBufferPosition> = Vec::new();
+    ) -> Vec<[f32; 3]> {
+        let mut position_buffer: Vec<[f32; 3]> = Vec::new();
 
         let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
         if let Some(iter) = reader.read_positions() {
            for vertex_position in iter {
-               position_buffer.push(VertexBufferPosition { position: vertex_position });
+               position_buffer.push(vertex_position);
            }
        }
 
@@ -380,13 +379,16 @@ impl GltfImporter {
                     "skinning attributes must have one entry per vertex."
                 );
 
-                Some(
-                    joints
-                        .iter()
-                        .zip(weights.iter())
-                        .map(|(indices, weights)| Self::normalize_skinning_weights(indices, weights))
-                        .collect(),
-                )
+                Some({
+                    let mut bone_indices: Vec<[u32; 4]> = Vec::with_capacity(joints.len());
+                    let mut bone_weights: Vec<[f32; 4]> = Vec::with_capacity(joints.len());
+                    for (joint, weight) in joints.iter().zip(weights.iter()) {
+                        let (indices, weights) = Self::normalize_skinning_weights(joint, weight);
+                        bone_indices.push(indices);
+                        bone_weights.push(weights);
+                    }
+                    (bone_indices, bone_weights)
+                })
             }
             // Morph-only primitive: neither attribute is present, and the mesh
             // has nothing that could skin it.
@@ -401,8 +403,9 @@ impl GltfImporter {
     ///
     /// glTF allows more than four influences per vertex, but the compute shader
     /// only reads four. Renormalizing after the cut keeps the deformation from
-    /// shrinking the mesh.
-    fn normalize_skinning_weights(indices: &[u16; 4], weights: &[f32; 4]) -> VertexBufferSkinning {
+    /// shrinking the mesh. Returns the normalized `(bone indices, bone
+    /// weights)` pair.
+    fn normalize_skinning_weights(indices: &[u16; 4], weights: &[f32; 4]) -> ([u32; 4], [f32; 4]) {
         let mut influences: [(u32, f32); 4] = [
             (indices[0] as u32, weights[0].max(0.0)),
             (indices[1] as u32, weights[1].max(0.0)),
@@ -415,21 +418,16 @@ impl GltfImporter {
         if sum <= f32::EPSILON {
             // Degenerate input: bind the vertex to the first joint instead of
             // letting it collapse to the origin.
-            return VertexBufferSkinning {
-                bone_indices: [0; 4],
-                bone_weights: [1.0, 0.0, 0.0, 0.0],
-            };
+            return ([0; 4], [1.0, 0.0, 0.0, 0.0]);
         }
 
-        let mut skinning = VertexBufferSkinning {
-            bone_indices: [0; 4],
-            bone_weights: [0.0; 4],
-        };
+        let mut bone_indices = [0u32; 4];
+        let mut bone_weights = [0f32; 4];
         for (slot, (index, weight)) in influences.iter().enumerate() {
-            skinning.bone_indices[slot] = *index;
-            skinning.bone_weights[slot] = weight / sum;
+            bone_indices[slot] = *index;
+            bone_weights[slot] = weight / sum;
         }
-        skinning
+        (bone_indices, bone_weights)
     }
 
     fn warn_unsupported_material_factors(importer: &mut GltfImporter, material: &gltf::Material) {

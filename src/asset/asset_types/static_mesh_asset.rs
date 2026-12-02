@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::asset::{asset_types::{ConcreteAssetType, vertex::VertexBufferPosition}, importer::vertex_reconditioner::{NormalRecalculator, TangentRecalculator, VertexColorApplyScale, VertexReconditionable}};
+use crate::asset::{asset_types::ConcreteAssetType, importer::vertex_reconditioner::{NormalRecalculator, TangentRecalculator, VertexColorApplyScale, VertexReconditionable}};
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct StaticMeshMaterial {
@@ -11,15 +11,15 @@ pub struct StaticMeshMaterial {
 
 /// Geometry and material of one static (or rest-pose) mesh primitive.
 ///
-/// Attributes are stored one column per attribute: `position` plus one
-/// optional `Vec` per attribute. Which columns exist decides the mesh's
-/// vertex streams descriptor, which the renderer derives at upload time
+/// Attributes are stored one column per attribute, as plain arrays: `position`
+/// plus one optional `Vec` per attribute. Which columns exist decides the
+/// mesh's vertex streams descriptor, which the renderer derives at upload time
 /// (`renderer::pipeline::vertex_streams`); absent columns are filled with
 /// zero-stride dummy buffers carrying their default values at draw time.
 #[derive(Serialize, Deserialize, Debug)]
 pub struct StaticMeshAsset {
     /// Object-space vertex positions. Always present.
-    pub position : Vec<VertexBufferPosition>,
+    pub position : Vec<[f32; 3]>,
     /// RGBA vertex color, one entry per position.
     /// `None` keeps the column absent; drawing defaults to white.
     pub color    : Option<Vec<[f32; 4]>>,
@@ -40,7 +40,8 @@ pub struct StaticMeshAsset {
 
 impl ConcreteAssetType for StaticMeshAsset {
     /// 2: one column per attribute replaces the interleaved `vp`/`va` pair.
-    const SCHEMA_VERSION: u32 = 2;
+    /// 3: remove the `VertexBufferPosition` wrapper struct.
+    const SCHEMA_VERSION: u32 = 3;
 }
 
 impl StaticMeshAsset {
@@ -80,7 +81,7 @@ impl StaticMeshAsset {
 }
 
 impl VertexReconditionable for StaticMeshAsset {
-    fn get_position_buffer(&self) -> &Vec<VertexBufferPosition> { &self.position }
+    fn get_position_buffer(&self) -> &Vec<[f32; 3]> { &self.position }
     fn get_index_buffer(&self) -> Option<&Vec<u32>> { self.vi.as_ref() }
 }
 impl TangentRecalculator for StaticMeshAsset {

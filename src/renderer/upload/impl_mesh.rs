@@ -151,14 +151,21 @@ impl GpuAssetType for DeformableMeshAsset {
         );
 
         validate_lengths(name, restpose)?;
-        // A morph-only mesh carries no skinning stream at all. A mesh that does
-        // carry one must have exactly one entry per rest-pose vertex.
-        if let Some(skinning) = &self.skinning {
-            if restpose.position.len() != skinning.len() {
+        // A morph-only mesh carries no skinning columns at all. A mesh that
+        // does carry them must have exactly one entry per rest-pose vertex.
+        if let Some((bone_indices, bone_weights)) = &self.skinning {
+            if restpose.position.len() != bone_indices.len() {
                 return Err(UploadError::SkinningCountMismatch {
                     name: name.to_string(),
                     vertices: restpose.position.len(),
-                    skinning: skinning.len(),
+                    skinning: bone_indices.len(),
+                });
+            }
+            if restpose.position.len() != bone_weights.len() {
+                return Err(UploadError::SkinningCountMismatch {
+                    name: name.to_string(),
+                    vertices: restpose.position.len(),
+                    skinning: bone_weights.len(),
                 });
             }
         }
@@ -175,13 +182,20 @@ impl GpuAssetType for DeformableMeshAsset {
         let tangent_buffer = upload_column_or_default(ctx, &restpose_prefix, VertexAttribute::Tangent, usage, restpose.tangent.as_deref())?;
         let uv0_buffer = upload_column_or_default(ctx, &restpose_prefix, VertexAttribute::Texcoord0, usage, restpose.uv0.as_deref())?;
 
-        // A morph-only mesh has no skinning stream and no buffer to bind.
-        let skinning_buffer = match &self.skinning {
-            Some(skinning) => Some(ctx.upload_buffer(
-                &format!("{name}.skinning"),
-                wgpu::BufferUsages::STORAGE,
-                skinning.as_slice(),
-            )?),
+        // A morph-only mesh has no skinning columns and no buffers to bind.
+        let (skinning_indices_buffer, skinning_weights_buffer) = match &self.skinning {
+            Some((bone_indices, bone_weights)) => (
+                Some(ctx.upload_buffer(
+                    &format!("{name}.skinning.indices"),
+                    wgpu::BufferUsages::STORAGE,
+                    bone_indices.as_slice(),
+                )?),
+                Some(ctx.upload_buffer(
+                    &format!("{name}.skinning.weights"),
+                    wgpu::BufferUsages::STORAGE,
+                    bone_weights.as_slice(),
+                )?),
+            ),
             None => {
                 if self.skin.is_some() {
                     log::warn!(
@@ -190,7 +204,7 @@ impl GpuAssetType for DeformableMeshAsset {
                 } else {
                     log::info!("Mesh {name} has no skinning attributes; it is a morph-only mesh.");
                 }
-                None
+                (None, None)
             }
         };
 
@@ -209,7 +223,8 @@ impl GpuAssetType for DeformableMeshAsset {
         Ok(GpuSkinnedMesh {
             streams,
             restpose_slot_buffers: [position_buffer, color_buffer, normal_buffer, tangent_buffer, uv0_buffer],
-            skinning_buffer,
+            skinning_indices_buffer,
+            skinning_weights_buffer,
             index_buffer,
             vertex_count: restpose.position.len() as u32,
             vertex_draw_count: restpose.vertex_draw_count,

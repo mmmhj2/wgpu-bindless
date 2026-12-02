@@ -33,7 +33,11 @@ const DEFORMATION_WORKGROUP_SIZE: u32 = 64;
 /// binding table must stay in sync with `gpu_vertex_morph.wgsl` and
 /// `gpu_skinning.wgsl`.
 const OUTPUT_BINDING_OFFSET: u32 = VertexAttribute::ATTRIBUTE_COUNT as u32;
-/// Group-1 binding of the bone indices and weights in the skinning shader.
+/// Group-1 binding of the bone attributes in the skinning shader.
+///
+/// Both deformation shaders bind five per-attribute input streams (bindings
+/// 0..4), then five output streams, then (skinning only) the bone indices
+/// (10) and bone weights (11).
 const BONES_BINDING: u32 = OUTPUT_BINDING_OFFSET * 2;
 
 /// Per-instance GPU state of an animated mesh.
@@ -226,11 +230,16 @@ impl AnimatedMesh {
                 .skin_out
                 .as_ref()
                 .expect("a skinning plan allocates skin output buffers");
-            let skinning_buffer = self
+            let skinning_indices = self
                 .geometry
-                .skinning_buffer
+                .skinning_indices_buffer
                 .as_ref()
-                .expect("a skinning plan requires per-vertex skinning attributes");
+                .expect("a skinning plan requires per-vertex bone indices");
+            let skinning_weights = self
+                .geometry
+                .skinning_weights_buffer
+                .as_ref()
+                .expect("a skinning plan requires per-vertex bone weights");
 
             let input: &SlotBuffers = match &animation.morph_out {
                 Some(morph_out) => morph_out,
@@ -238,7 +247,7 @@ impl AnimatedMesh {
             };
 
             // Group 1: input streams (bindings 0..4), skin outputs (5..9),
-            // bones (10).
+            // bone indices (10), bone weights (11).
             let mut entries: Vec<wgpu::BindGroupEntry<'_>> = VertexAttribute::ALL
                 .iter()
                 .enumerate()
@@ -249,7 +258,8 @@ impl AnimatedMesh {
                     Self::storage_entry(OUTPUT_BINDING_OFFSET + slot as u32, buffer)
                 }),
             );
-            entries.push(Self::storage_entry(BONES_BINDING, skinning_buffer));
+            entries.push(Self::storage_entry(BONES_BINDING, skinning_indices));
+            entries.push(Self::storage_entry(BONES_BINDING + 1, skinning_weights));
 
             animation.skin_dispatch_bg = Some(bindings.create_dispatch_bind_group(
                 device,

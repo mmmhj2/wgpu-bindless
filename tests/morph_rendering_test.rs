@@ -12,7 +12,7 @@ mod test {
     use rust_renderer::{
         asset::{
             asset_manager::AssetManager,
-            asset_types::{vertex::VertexBufferPosition, AssetData},
+            asset_types::AssetData,
             importer::gltf_importer::GltfImporter,
         },
         renderer::{
@@ -90,9 +90,8 @@ mod test {
     ) -> Vec<[f32; 3]> {
         let bytes = read_bytes(device, queue, buffer);
         bytes
-            .chunks_exact(std::mem::size_of::<VertexBufferPosition>())
-            .map(bytemuck::pod_read_unaligned::<VertexBufferPosition>)
-            .map(|position| position.position)
+            .chunks_exact(std::mem::size_of::<[f32; 3]>())
+            .map(bytemuck::pod_read_unaligned::<[f32; 3]>)
             .collect()
     }
 

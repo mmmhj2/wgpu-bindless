@@ -1,6 +1,6 @@
 use serde::{Serialize, Deserialize};
 
-use crate::asset::asset_types::{ConcreteAssetType, static_mesh_asset::StaticMeshAsset, vertex::VertexBufferSkinning};
+use crate::asset::asset_types::{ConcreteAssetType, static_mesh_asset::StaticMeshAsset};
 
 /// One geometry that animation can deform.
 ///
@@ -27,14 +27,16 @@ pub struct DeformableMeshAsset {
     pub morph_target: Option<String>,
     /// Rest pose geometry, in the object space of the skinned mesh.
     pub restpose: StaticMeshAsset,
-    /// Per-vertex joint indices and weights, indexed like the rest pose vertex
-    /// buffers.
-    /// 
-    /// Consumed by the skinning compute shader as a storage buffer.
+    /// Per-vertex joint influences, indexed like the rest pose vertices:
+    /// `(bone indices, bone weights)`, one entry each.
+    ///
+    /// Both columns are present together or absent together, and the skinning
+    /// stage binds them as storage buffers (bindings 10 and 11, in that order.
+    /// See `shaders/gpu_skinning.wgsl`).
     ///
     /// `None` for a morph-only mesh. Such a mesh never dispatches the skinning
-    /// stage, so it has no skinning stream at all.
-    pub skinning: Option<Vec<VertexBufferSkinning>>,
+    /// stage, so it has no skinning columns at all.
+    pub skinning: Option<(Vec<[u32; 4]>, Vec<[f32; 4]>)>,
 }
 
 impl ConcreteAssetType for DeformableMeshAsset {
@@ -43,5 +45,7 @@ impl ConcreteAssetType for DeformableMeshAsset {
     ///    store `None` instead of an empty sentinel stream.
     /// 4: The embedded rest pose (`StaticMeshAsset` schema 2) stores one
     ///    column per attribute instead of the interleaved `vp`/`va` pair.
-    const SCHEMA_VERSION: u32 = 4;
+    /// 5: `skinning` became the plain `(bone indices, bone weights)` column
+    ///    pair, replacing the `VertexBufferSkinning` wrapper struct.
+    const SCHEMA_VERSION: u32 = 5;
 }

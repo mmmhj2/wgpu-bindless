@@ -34,7 +34,6 @@ mod test {
                 deformable_mesh_asset::DeformableMeshAsset,
                 static_mesh_asset::{StaticMeshAsset, StaticMeshMaterial},
                 texture_asset::{Sampler, TexelData, TextureAsset, TextureDimension, TextureFormat},
-                vertex::{VertexBufferPosition, VertexBufferSkinning},
                 Asset, AssetData, AssetMetadata,
             },
         },
@@ -133,7 +132,7 @@ mod test {
 
     fn restpose(position: [f32; 3]) -> StaticMeshAsset {
         StaticMeshAsset {
-            position: vec![VertexBufferPosition { position }],
+            position: vec![position],
             color: Some(vec![[1.0; 4]]),
             normal: Some(vec![[0.0, 1.0, 0.0]]),
             tangent: Some(vec![[1.0, 0.0, 0.0, 1.0]]),
@@ -198,10 +197,10 @@ mod test {
                 skin: Some("mixed.skin".into()),
                 morph_target: Some("mixed.morphtgt".into()),
                 restpose: restpose([0.0, 0.0, 0.0]),
-                skinning: Some(vec![VertexBufferSkinning {
-                    bone_indices: [0; 4],
-                    bone_weights: [1.0, 0.0, 0.0, 0.0],
-                }]),
+                skinning: Some((
+                    vec![[0; 4]],
+                    vec![[1.0, 0.0, 0.0, 0.0]],
+                )),
             }),
         );
         save_asset(
@@ -350,9 +349,8 @@ mod test {
         staging
             .slice(..)
             .get_mapped_range()
-            .chunks_exact(std::mem::size_of::<VertexBufferPosition>())
-            .map(bytemuck::pod_read_unaligned::<VertexBufferPosition>)
-            .map(|position| position.position)
+            .chunks_exact(std::mem::size_of::<[f32; 3]>())
+            .map(bytemuck::pod_read_unaligned::<[f32; 3]>)
             .collect()
     }
 

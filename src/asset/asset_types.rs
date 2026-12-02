@@ -4,7 +4,6 @@ pub mod static_mesh_asset;
 pub mod skin_asset;
 pub mod deformable_mesh_asset;
 pub mod texture_asset;
-pub mod vertex;
 
 use std::{fs::File, io::{Read, Write}};
 

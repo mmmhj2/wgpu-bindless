@@ -12,10 +12,7 @@ mod common;
 mod test {
     use std::num::NonZero;
     use rust_renderer::{
-        asset::asset_types::{
-            texture_asset::TextureAsset,
-            vertex::{VertexBufferPosition, VertexBufferSkinning},
-        },
+        asset::asset_types::texture_asset::TextureAsset,
         renderer::{
             context::gpu_context::GpuContext,
             pipeline::compute_library::{ComputePipelineKey, ComputePipelineLibrary},
@@ -69,9 +66,10 @@ mod test {
         compute: &ComputePipelineLibrary,
         animation: &TextureAsset,
         frame: f32,
-        positions: &[VertexBufferPosition],
+        positions: &[[f32; 3]],
         attributes: &Attributes,
-        bones: &[VertexBufferSkinning],
+        bone_indices: &[[u32; 4]],
+        bone_weights: &[[f32; 4]],
     ) -> (Vec<[f32; 3]>, Attributes) {
         let device = gpu.device();
         let queue = gpu.queue();
@@ -79,7 +77,8 @@ mod test {
         assert_eq!(positions.len(), attributes.normal.len());
         assert_eq!(positions.len(), attributes.tangent.len());
         assert_eq!(positions.len(), attributes.uv0.len());
-        assert_eq!(positions.len(), bones.len());
+        assert_eq!(positions.len(), bone_indices.len());
+        assert_eq!(positions.len(), bone_weights.len());
 
         let position_bytes = std::mem::size_of_val(positions);
         let color_bytes = std::mem::size_of_val(&attributes.color[..]);
@@ -99,7 +98,7 @@ mod test {
 
         // Initialize the outputs to zero so a skipped or partially written
         // dispatch cannot pass by comparing against stale input data.
-        let zero_positions = vec![VertexBufferPosition { position: [0.0; 3] }; positions.len()];
+        let zero_positions = vec![[0.0f32; 3]; positions.len()];
         let zero_attributes = Attributes {
             color: vec![[0.0; 4]; attributes.color.len()],
             normal: vec![[0.0; 3]; attributes.normal.len()],
@@ -119,7 +118,8 @@ mod test {
         let normal_out = storage_buffer(device, queue, "test normal out", &zero_attributes.normal, wgpu::BufferUsages::COPY_SRC);
         let tangent_out = storage_buffer(device, queue, "test tangent out", &zero_attributes.tangent, wgpu::BufferUsages::COPY_SRC);
         let uv0_out = storage_buffer(device, queue, "test uv0 out", &zero_attributes.uv0, wgpu::BufferUsages::COPY_SRC);
-        let bones_buffer = storage_buffer(device, queue, "test bones", bones, wgpu::BufferUsages::empty());
+        let bone_indices_buffer = storage_buffer(device, queue, "test bone indices", bone_indices, wgpu::BufferUsages::empty());
+        let bone_weights_buffer = storage_buffer(device, queue, "test bone weights", bone_weights, wgpu::BufferUsages::empty());
 
         let skinning_layout = compute
             .get_dispatch_bind_group_layout(ComputePipelineKey::GpuSkinning, 0)
@@ -138,7 +138,8 @@ mod test {
                 binding(7, &normal_out),
                 binding(8, &tangent_out),
                 binding(9, &uv0_out),
-                binding(10, &bones_buffer),
+                binding(10, &bone_indices_buffer),
+                binding(11, &bone_weights_buffer),
             ],
         });
 
@@ -186,7 +187,7 @@ mod test {
         device.poll(wgpu::PollType::wait_indefinitely()).expect("device poll should succeed");
 
         let mapped = staging.slice(..).get_mapped_range();
-        let deformed_positions: &[VertexBufferPosition] = bytemuck::cast_slice(&mapped[..position_bytes]);
+        let deformed_positions: &[[f32; 3]] = bytemuck::cast_slice(&mapped[..position_bytes]);
         let deformed_color: &[[f32; 4]] = bytemuck::cast_slice(&mapped[position_bytes..position_bytes + color_bytes]);
         let deformed_normal: &[[f32; 3]] = bytemuck::cast_slice(
             &mapped[position_bytes + color_bytes..position_bytes + color_bytes + normal_bytes],
@@ -200,7 +201,7 @@ mod test {
         );
 
         (
-            deformed_positions.iter().map(|p| p.position).collect(),
+            deformed_positions.to_vec(),
             Attributes {
                 color: deformed_color.to_vec(),
                 normal: deformed_normal.to_vec(),
@@ -241,12 +242,12 @@ mod test {
         let (gpu, mut bindless, compute) = setup();
 
         let positions = [
-            VertexBufferPosition { position: [1.0, 0.0, 0.0] },
-            VertexBufferPosition { position: [0.0, 1.0, 0.0] },
-            VertexBufferPosition { position: [0.0, 0.0, 1.0] },
-            VertexBufferPosition { position: [2.0, 3.0, 0.0] },
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [2.0, 3.0, 0.0],
             // Last vertex has no influence at all and must keep its rest pose.
-            VertexBufferPosition { position: [5.0, 6.0, 7.0] },
+            [5.0, 6.0, 7.0],
         ];
         let attributes = Attributes {
             color: vec![
@@ -278,21 +279,26 @@ mod test {
                 [0.25, 0.75],
             ],
         };
-        let full_influence = VertexBufferSkinning {
-            bone_indices: [0, 0, 0, 0],
-            bone_weights: [1.0, 0.0, 0.0, 0.0],
-        };
-        let bones = [
-            full_influence,
-            full_influence,
-            full_influence,
-            full_influence,
-            VertexBufferSkinning { bone_indices: [0, 0, 0, 0], bone_weights: [0.0, 0.0, 0.0, 0.0] },
+        let full_influence_indices = [0u32, 0, 0, 0];
+        let full_influence_weights = [1.0f32, 0.0, 0.0, 0.0];
+        let bone_indices = [
+            full_influence_indices,
+            full_influence_indices,
+            full_influence_indices,
+            full_influence_indices,
+            [0, 0, 0, 0],
+        ];
+        let bone_weights = [
+            full_influence_weights,
+            full_influence_weights,
+            full_influence_weights,
+            full_influence_weights,
+            [0.0, 0.0, 0.0, 0.0],
         ];
 
         let animation = common::joint_matrix_texture(&ROTATION_Z_90);
         let (deformed_positions, deformed_attributes) =
-            run_skinning(&gpu, &mut bindless, &compute, &animation, 0.0, &positions, &attributes, &bones);
+            run_skinning(&gpu, &mut bindless, &compute, &animation, 0.0, &positions, &attributes, &bone_indices, &bone_weights);
 
         // 90 degree rotation about +Z maps (x, y, z) to (-y, x, z).
         assert_vec3(deformed_positions[0], [0.0, 1.0, 0.0], "p0");
@@ -344,11 +350,11 @@ mod test {
 
         let positions = [
             // Half identity, half rotation: (1,0,0) -> 0.5*(1,0,0) + 0.5*(0,1,0).
-            VertexBufferPosition { position: [1.0, 0.0, 0.0] },
+            [1.0, 0.0, 0.0],
             // Only the second slot is used, so the weight must still be applied.
-            VertexBufferPosition { position: [1.0, 0.0, 0.0] },
+            [1.0, 0.0, 0.0],
             // Zero weights in the first slot must be skipped, not multiplied in.
-            VertexBufferPosition { position: [1.0, 0.0, 0.0] },
+            [1.0, 0.0, 0.0],
         ];
         let attributes = Attributes {
             color: vec![[1.0, 1.0, 1.0, 1.0]; 3],
@@ -356,14 +362,15 @@ mod test {
             tangent: vec![[1.0, 0.0, 0.0, 1.0]; 3],
             uv0: vec![[0.0, 0.0]; 3],
         };
-        let bones = [
-            VertexBufferSkinning { bone_indices: [0, 1, 0, 0], bone_weights: [0.5, 0.5, 0.0, 0.0] },
-            VertexBufferSkinning { bone_indices: [0, 1, 0, 0], bone_weights: [0.0, 1.0, 0.0, 0.0] },
-            VertexBufferSkinning { bone_indices: [0, 1, 0, 0], bone_weights: [0.0, 1.0, 0.0, 0.0] },
+        let bone_indices = [[0u32, 1, 0, 0]; 3];
+        let bone_weights = [
+            [0.5, 0.5, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
         ];
 
         let (deformed_positions, deformed_attributes) =
-            run_skinning(&gpu, &mut bindless, &compute, &animation, 0.0, &positions, &attributes, &bones);
+            run_skinning(&gpu, &mut bindless, &compute, &animation, 0.0, &positions, &attributes, &bone_indices, &bone_weights);
 
         assert_vec3(deformed_positions[0], [0.5, 0.5, 0.0], "blended");
         assert_vec3(deformed_positions[1], [0.0, 1.0, 0.0], "second slot only");
@@ -380,8 +387,8 @@ mod test {
         let (gpu, mut bindless, compute) = setup();
 
         let positions = [
-            VertexBufferPosition { position: [1.0, 0.0, 0.0] },
-            VertexBufferPosition { position: [2.0, 3.0, 4.0] },
+            [1.0, 0.0, 0.0],
+            [2.0, 3.0, 4.0],
         ];
         let attributes = Attributes {
             color: vec![
@@ -401,17 +408,15 @@ mod test {
                 [0.5, 0.5],
             ],
         };
-        let bones = [
-            VertexBufferSkinning { bone_indices: [0, 0, 0, 0], bone_weights: [1.0, 0.0, 0.0, 0.0] },
-            VertexBufferSkinning { bone_indices: [0, 0, 0, 0], bone_weights: [1.0, 0.0, 0.0, 0.0] },
-        ];
+        let bone_indices = [[0u32, 0, 0, 0]; 2];
+        let bone_weights = [[1.0f32, 0.0, 0.0, 0.0]; 2];
 
         let animation = common::joint_matrix_texture(&ROTATION_Z_90);
         let (deformed_positions, deformed_attributes) =
-            run_skinning(&gpu, &mut bindless, &compute, &animation, -1.0, &positions, &attributes, &bones);
+            run_skinning(&gpu, &mut bindless, &compute, &animation, -1.0, &positions, &attributes, &bone_indices, &bone_weights);
 
         for (before, after) in positions.iter().zip(deformed_positions.iter()) {
-            assert_eq!(before.position, *after, "identity must preserve the position bit-for-bit");
+            assert_eq!(*before, *after, "identity must preserve the position bit-for-bit");
         }
         for (before, after) in attributes.color.iter().zip(deformed_attributes.color.iter()) {
             assert_eq!(*before, *after, "identity must preserve color");
