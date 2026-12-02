@@ -8,10 +8,7 @@ use rust_renderer::{
         asset_types::AssetData::{SceneAssetType, TextureAssetType},
         importer::{gltf_importer::GltfImporter, image_file_importer::ColorSpace},
     }, renderer::{
-        drawable::draw_list::{DrawList, DrawableType}, orchestrator::{RenderOrchestrator, RendererConfig}, pipeline::{
-            key::{PipelineKey, VertexLayoutKey},
-            rasterizer_pipeline::UseRasterizerPipeline,
-        }, postfx::{
+        drawable::draw_list::{DrawList, DrawableType}, orchestrator::{RenderOrchestrator, RendererConfig}, pipeline::key::PipelineKey, postfx::{
             bloom::BloomPass,
             tonemap::AcesTonemapPass
         }, resources::{
@@ -192,6 +189,12 @@ impl RendererState for State {
         self.draw_list
             .ensure_bound(self.orchestrator.device(), self.orchestrator.mesh_layout());
 
+        {
+            let (device, pipelines) = self.orchestrator.device_and_pipelines_mut();
+            self.draw_list
+                .ensure_pipelines(device, pipelines, PipelineKey::CookTorrancePbr);
+        }
+
         self.orchestrator.with_frame(|frame| {
             frame.render_scene(
                 wgpu::Color {
@@ -207,13 +210,6 @@ impl RendererState for State {
                         std::slice::from_ref(&light)
                     );
                     scene.bind_globals(gpu.device(), gpu.queue(), render_pass);
-                    render_pass.set_rasterizer_pipeline(
-                        scene.pipelines.get_or_create(
-                            gpu.device(),
-                            PipelineKey::CookTorrancePbr,
-                            VertexLayoutKey::BASIC,
-                        )
-                    );
                     self.draw_list.draw(DrawableType::OpaqueStatic, render_pass);
 
                     skybox.draw_skybox(scene.pipelines, render_pass);

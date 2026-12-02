@@ -34,7 +34,7 @@ mod test {
                 deformable_mesh_asset::DeformableMeshAsset,
                 static_mesh_asset::{StaticMeshAsset, StaticMeshMaterial},
                 texture_asset::{Sampler, TexelData, TextureAsset, TextureDimension, TextureFormat},
-                vertex::{VertexBufferOthers, VertexBufferPosition, VertexBufferSkinning},
+                vertex::{VertexBufferPosition, VertexBufferSkinning},
                 Asset, AssetData, AssetMetadata,
             },
         },
@@ -133,13 +133,11 @@ mod test {
 
     fn restpose(position: [f32; 3]) -> StaticMeshAsset {
         StaticMeshAsset {
-            vp: vec![VertexBufferPosition { position }],
-            va: vec![VertexBufferOthers {
-                color: [1.0; 4],
-                normal: [0.0, 1.0, 0.0],
-                tangent: [1.0, 0.0, 0.0, 1.0],
-                uv0: [0.0, 0.0],
-            }],
+            position: vec![VertexBufferPosition { position }],
+            color: Some(vec![[1.0; 4]]),
+            normal: Some(vec![[0.0, 1.0, 0.0]]),
+            tangent: Some(vec![[1.0, 0.0, 0.0, 1.0]]),
+            uv0: Some(vec![[0.0, 0.0]]),
             vi: None,
             material: StaticMeshMaterial {
                 diffuse_texture_name: None,
@@ -381,7 +379,7 @@ mod test {
             let mesh = &draw_list.get_skinned_meshes()[0];
             assert_eq!(mesh.stages(), RigStages::MorphThenSkin);
             assert_eq!(mesh.final_buffer(), FinalBuffer::SkinOut);
-            assert_eq!(mesh.deformed_buffer_count(), 4, "morph_out + skin_out");
+            assert_eq!(mesh.deformed_buffer_count(), 10, "five per stage: morph_out + skin_out");
         }
         assert_eq!(draw_list.animations().clips().len(), 2, "two mixed-catalog clips");
 
@@ -395,8 +393,8 @@ mod test {
 
         ensure_bound(&mut draw_list, &gpu, &compute);
 
-        let rest_buffer = draw_list.get_skinned_meshes()[0].restpose_vertex_buffers()[0].clone();
-        let final_buffer = draw_list.get_skinned_meshes()[0].get_vertex_buffer()[0].clone();
+        let rest_buffer = draw_list.get_skinned_meshes()[0].restpose_slot_buffers()[0].clone();
+        let final_buffer = draw_list.get_skinned_meshes()[0].slot_buffers()[0].clone();
         let rest = read_positions(&gpu, &rest_buffer);
         assert_position(rest[0], [0.0, 0.0, 0.0], "rest pose");
 
@@ -438,7 +436,7 @@ mod test {
             let mesh = &draw_list.get_skinned_meshes()[0];
             assert_eq!(mesh.stages(), RigStages::Morph);
             assert_eq!(mesh.final_buffer(), FinalBuffer::MorphOut);
-            assert_eq!(mesh.deformed_buffer_count(), 2);
+            assert_eq!(mesh.deformed_buffer_count(), 5);
         }
         let player = draw_list.get_skinned_meshes()[0].player();
         assert_eq!(draw_list.animations().player_count(), 1);
@@ -450,7 +448,7 @@ mod test {
 
         ensure_bound(&mut draw_list, &gpu, &compute);
 
-        let final_buffer = draw_list.get_skinned_meshes()[0].get_vertex_buffer()[0].clone();
+        let final_buffer = draw_list.get_skinned_meshes()[0].slot_buffers()[0].clone();
         dispatch(&draw_list, &gpu, &bindless, &compute);
         let deformed = read_positions(&gpu, &final_buffer);
         assert_position(

@@ -54,7 +54,7 @@ mod test {
             .expect("a skinned mesh must carry per-vertex skinning data");
         assert_eq!(
             skinning.len(),
-            mesh.restpose.vp.len(),
+            mesh.restpose.position.len(),
             "there must be one skinning entry per vertex"
         );
         assert_eq!(
@@ -144,7 +144,7 @@ mod test {
         };
         assert_eq!(
             mesh.skinning.as_ref().expect("skinning data").len(),
-            mesh.restpose.vp.len()
+            mesh.restpose.position.len()
         );
     }
 
@@ -296,7 +296,7 @@ mod test {
             .skinning
             .as_ref()
             .expect("a skinned mesh must carry per-vertex skinning data");
-        for (vertex, skinning) in mesh.restpose.vp.iter().zip(skinning_data) {
+        for (vertex, skinning) in mesh.restpose.position.iter().zip(skinning_data) {
             let rest = vertex.position;
             let mut posed = [0.0f32; 3];
             for influence in 0..4 {

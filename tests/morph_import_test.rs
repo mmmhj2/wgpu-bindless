@@ -125,7 +125,7 @@ mod test {
             mesh.skinning.is_none(),
             "a morph-only mesh must not synthesize skinning attributes"
         );
-        assert_eq!(mesh.restpose.vp.len(), VERTEX_COUNT);
+        assert_eq!(mesh.restpose.position.len(), VERTEX_COUNT);
     }
 
     #[test]

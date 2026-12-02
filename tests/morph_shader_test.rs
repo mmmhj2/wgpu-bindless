@@ -10,7 +10,7 @@ mod test {
         asset::asset_types::{
             animation_asset::{MorphTarget, VertexMorphTargetAsset},
             texture_asset::{Sampler, TexelData, TextureAsset, TextureDimension, TextureFormat},
-            vertex::{VertexBufferOthers, VertexBufferPosition},
+            vertex::VertexBufferPosition,
         },
         renderer::{
             context::gpu_context::GpuContext,
@@ -22,6 +22,15 @@ mod test {
     use crate::common;
 
     const WORKGROUP_SIZE: u32 = 64;
+
+    /// Per-vertex attribute columns of one dispatch.
+    #[derive(Clone)]
+    struct Attributes {
+        color: Vec<[f32; 4]>,
+        normal: Vec<[f32; 3]>,
+        tangent: Vec<[f32; 4]>,
+        uv0: Vec<[f32; 2]>,
+    }
 
     fn storage_buffer<T: bytemuck::Pod>(
         device: &wgpu::Device,
@@ -93,6 +102,7 @@ mod test {
         (target, weights)
     }
 
+    /// Run one morphing dispatch and read the deformed buffers back.
     fn run_morph(
         gpu: &GpuContext,
         bindless: &mut BindlessResources,
@@ -102,29 +112,43 @@ mod test {
         frame: f32,
         channels: u32,
         positions: &[VertexBufferPosition],
-        attributes: &[VertexBufferOthers],
-    ) -> (Vec<[f32; 3]>, Vec<VertexBufferOthers>) {
+        attributes: &Attributes,
+    ) -> (Vec<[f32; 3]>, Attributes) {
         let device = gpu.device();
         let queue = gpu.queue();
-        assert_eq!(positions.len(), attributes.len());
+        assert_eq!(positions.len(), attributes.color.len());
+        assert_eq!(positions.len(), attributes.normal.len());
+        assert_eq!(positions.len(), attributes.tangent.len());
+        assert_eq!(positions.len(), attributes.uv0.len());
 
         let position_bytes = std::mem::size_of_val(positions);
-        let attribute_bytes = std::mem::size_of_val(attributes);
+        let color_bytes = std::mem::size_of_val(&attributes.color[..]);
+        let normal_bytes = std::mem::size_of_val(&attributes.normal[..]);
+        let tangent_bytes = std::mem::size_of_val(&attributes.tangent[..]);
+        let uv0_bytes = std::mem::size_of_val(&attributes.uv0[..]);
 
+        // Bindings must stay in sync with `gpu_vertex_morph.wgsl`:
+        // inputs (0..4), outputs (5..9).
         let position_in = storage_buffer(device, queue, "test position in", positions, wgpu::BufferUsages::empty());
-        let attribute_in = storage_buffer(device, queue, "test attribute in", attributes, wgpu::BufferUsages::empty());
+        let color_in = storage_buffer(device, queue, "test color in", &attributes.color, wgpu::BufferUsages::empty());
+        let normal_in = storage_buffer(device, queue, "test normal in", &attributes.normal, wgpu::BufferUsages::empty());
+        let tangent_in = storage_buffer(device, queue, "test tangent in", &attributes.tangent, wgpu::BufferUsages::empty());
+        let uv0_in = storage_buffer(device, queue, "test uv0 in", &attributes.uv0, wgpu::BufferUsages::empty());
 
         // Zero the outputs so a partially written dispatch cannot pass by
         // accidentally matching the input contents.
         let zero_positions = vec![VertexBufferPosition { position: [0.0; 3] }; positions.len()];
-        let zero_attributes = vec![VertexBufferOthers {
-            color: [0.0; 4],
-            normal: [0.0; 3],
-            tangent: [0.0; 4],
-            uv0: [0.0; 2],
-        }; attributes.len()];
+        let zero_attributes = Attributes {
+            color: vec![[0.0; 4]; attributes.color.len()],
+            normal: vec![[0.0; 3]; attributes.normal.len()],
+            tangent: vec![[0.0; 4]; attributes.tangent.len()],
+            uv0: vec![[0.0; 2]; attributes.uv0.len()],
+        };
         let position_out = storage_buffer(device, queue, "test position out", &zero_positions, wgpu::BufferUsages::COPY_SRC);
-        let attribute_out = storage_buffer(device, queue, "test attribute out", &zero_attributes, wgpu::BufferUsages::COPY_SRC);
+        let color_out = storage_buffer(device, queue, "test color out", &zero_attributes.color, wgpu::BufferUsages::COPY_SRC);
+        let normal_out = storage_buffer(device, queue, "test normal out", &zero_attributes.normal, wgpu::BufferUsages::COPY_SRC);
+        let tangent_out = storage_buffer(device, queue, "test tangent out", &zero_attributes.tangent, wgpu::BufferUsages::COPY_SRC);
+        let uv0_out = storage_buffer(device, queue, "test uv0 out", &zero_attributes.uv0, wgpu::BufferUsages::COPY_SRC);
 
         let group1_layout = compute
             .get_dispatch_bind_group_layout(ComputePipelineKey::GpuVertexMorphing, 0)
@@ -134,9 +158,15 @@ mod test {
             layout: group1_layout,
             entries: &[
                 binding(0, &position_in),
-                binding(1, &attribute_in),
-                binding(2, &position_out),
-                binding(3, &attribute_out),
+                binding(1, &color_in),
+                binding(2, &normal_in),
+                binding(3, &tangent_in),
+                binding(4, &uv0_in),
+                binding(5, &position_out),
+                binding(6, &color_out),
+                binding(7, &normal_out),
+                binding(8, &tangent_out),
+                binding(9, &uv0_out),
             ],
         });
 
@@ -151,7 +181,7 @@ mod test {
 
         let staging = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("test morph readback"),
-            size: (position_bytes + attribute_bytes) as u64,
+            size: (position_bytes + color_bytes + normal_bytes + tangent_bytes + uv0_bytes) as u64,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -172,7 +202,7 @@ mod test {
             );
             cp.set_bind_group(0, Some(&bindless_bg), &[]);
             cp.set_bind_group(1, Some(&group1), &[]);
-            cp.set_bind_group(2, &group2, &[]);
+            cp.set_bind_group(2, Some(&group2), &[]);
 
             // Layout must stay in sync with `Immediate` in
             // `gpu_vertex_morph.wgsl`.
@@ -185,7 +215,10 @@ mod test {
             cp.dispatch_workgroups((positions.len() as u32).div_ceil(WORKGROUP_SIZE), 1, 1);
         }
         encoder.copy_buffer_to_buffer(&position_out, 0, &staging, 0, position_bytes as u64);
-        encoder.copy_buffer_to_buffer(&attribute_out, 0, &staging, position_bytes as u64, attribute_bytes as u64);
+        encoder.copy_buffer_to_buffer(&color_out, 0, &staging, position_bytes as u64, color_bytes as u64);
+        encoder.copy_buffer_to_buffer(&normal_out, 0, &staging, (position_bytes + color_bytes) as u64, normal_bytes as u64);
+        encoder.copy_buffer_to_buffer(&tangent_out, 0, &staging, (position_bytes + color_bytes + normal_bytes) as u64, tangent_bytes as u64);
+        encoder.copy_buffer_to_buffer(&uv0_out, 0, &staging, (position_bytes + color_bytes + normal_bytes + tangent_bytes) as u64, uv0_bytes as u64);
         queue.submit(std::iter::once(encoder.finish()));
 
         staging.slice(..).map_async(wgpu::MapMode::Read, |result| {
@@ -195,10 +228,25 @@ mod test {
 
         let mapped = staging.slice(..).get_mapped_range();
         let positions: &[VertexBufferPosition] = bytemuck::cast_slice(&mapped[..position_bytes]);
-        let attributes: &[VertexBufferOthers] = bytemuck::cast_slice(&mapped[position_bytes..]);
+        let colors: &[[f32; 4]] = bytemuck::cast_slice(&mapped[position_bytes..position_bytes + color_bytes]);
+        let normals: &[[f32; 3]] = bytemuck::cast_slice(
+            &mapped[position_bytes + color_bytes..position_bytes + color_bytes + normal_bytes],
+        );
+        let tangents: &[[f32; 4]] = bytemuck::cast_slice(
+            &mapped[position_bytes + color_bytes + normal_bytes
+                ..position_bytes + color_bytes + normal_bytes + tangent_bytes],
+        );
+        let uvs: &[[f32; 2]] = bytemuck::cast_slice(
+            &mapped[position_bytes + color_bytes + normal_bytes + tangent_bytes..],
+        );
         (
             positions.iter().map(|position| position.position).collect(),
-            attributes.to_vec(),
+            Attributes {
+                color: colors.to_vec(),
+                normal: normals.to_vec(),
+                tangent: tangents.to_vec(),
+                uv0: uvs.to_vec(),
+            },
         )
     }
 
@@ -224,12 +272,12 @@ mod test {
         VertexBufferPosition { position: [x, y, z] }
     }
 
-    fn attribute() -> VertexBufferOthers {
-        VertexBufferOthers {
-            color: [1.0, 1.0, 1.0, 1.0],
-            normal: [0.0, 1.0, 0.0],
-            tangent: [1.0, 0.0, 0.0, 1.0],
-            uv0: [0.0, 0.0],
+    fn attributes(color: [f32; 4], normal: [f32; 3], uv0: [f32; 2], count: usize) -> Attributes {
+        Attributes {
+            color: vec![color; count],
+            normal: vec![normal; count],
+            tangent: vec![[1.0, 0.0, 0.0, 1.0]; count],
+            uv0: vec![uv0; count],
         }
     }
 
@@ -260,7 +308,7 @@ mod test {
             0.0,
             1,
             &[position(0.0, 0.0, 0.0)],
-            &[attribute()],
+            &attributes([1.0; 4], [0.0, 1.0, 0.0], [0.0, 0.0], 1),
         );
 
         assert_vec3(positions[0], [1.0, 0.0, 0.0], "single channel");
@@ -281,15 +329,14 @@ mod test {
         );
         let weights = weight_texture(&[vec![1.0]], 1);
         let (gpu_target, handle) = upload_target(&gpu, &mut bindless, &asset, &weights);
-        let mut attribute0 = attribute();
-        attribute0.color = [0.0, 0.0, 0.0, 0.0];
-        attribute0.uv0 = [0.0, 0.0];
-        let mut attribute1 = attribute();
-        attribute1.color = [0.0, 0.0, 0.0, 0.0];
-        attribute1.normal = [0.0, 0.0, 1.0];
-        attribute1.uv0 = [0.0, 0.0];
+        let input = Attributes {
+            color: vec![[0.0; 4], [0.0; 4]],
+            normal: vec![[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            tangent: vec![[1.0, 0.0, 0.0, 1.0]; 2],
+            uv0: vec![[0.0, 0.0]; 2],
+        };
 
-        let (positions, attributes) = run_morph(
+        let (positions, deformed) = run_morph(
             &gpu,
             &mut bindless,
             &compute,
@@ -298,17 +345,17 @@ mod test {
             0.0,
             1,
             &[position(0.0, 0.0, 0.0), position(0.0, 0.0, 0.0)],
-            &[attribute0, attribute1],
+            &input,
         );
 
         assert_vec3(positions[0], [1.0, 0.0, 0.0], "vertex 0 position delta");
         assert_vec3(positions[1], [0.0, 2.0, 0.0], "vertex 1 must use its own position delta");
-        assert_vec3(attributes[0].normal, [0.0, 1.0, 0.0], "vertex 0 normal delta");
-        assert_vec3(attributes[1].normal, [0.0, 0.0, 1.0], "vertex 1 normal delta");
-        assert_eq!(attributes[0].uv0, [1.0, 0.0], "vertex 0 uv delta");
-        assert_eq!(attributes[1].uv0, [0.0, 1.0], "vertex 1 uv delta");
-        assert_eq!(attributes[0].color, [1.0, 0.0, 0.0, 0.0], "vertex 0 color delta");
-        assert_eq!(attributes[1].color, [0.0, 1.0, 0.0, 0.0], "vertex 1 color delta");
+        assert_vec3(deformed.normal[0], [0.0, 1.0, 0.0], "vertex 0 normal delta");
+        assert_vec3(deformed.normal[1], [0.0, 0.0, 1.0], "vertex 1 normal delta");
+        assert_eq!(deformed.uv0[0], [1.0, 0.0], "vertex 0 uv delta");
+        assert_eq!(deformed.uv0[1], [0.0, 1.0], "vertex 1 uv delta");
+        assert_eq!(deformed.color[0], [1.0, 0.0, 0.0, 0.0], "vertex 0 color delta");
+        assert_eq!(deformed.color[1], [0.0, 1.0, 0.0, 0.0], "vertex 1 color delta");
     }
 
     #[test]
@@ -333,7 +380,7 @@ mod test {
             0.0,
             2,
             &[position(0.0, 0.0, 0.0)],
-            &[attribute()],
+            &attributes([1.0; 4], [0.0, 1.0, 0.0], [0.0, 0.0], 1),
         );
 
         assert_vec3(positions[0], [0.5, 0.5, 0.0], "two channel sum");
@@ -359,7 +406,7 @@ mod test {
             0.5,
             1,
             &[position(0.0, 0.0, 0.0)],
-            &[attribute()],
+            &attributes([1.0; 4], [0.0, 1.0, 0.0], [0.0, 0.0], 1),
         );
 
         assert_vec3(positions[0], [0.5, 0.0, 0.0], "half-way between the two rows");
@@ -374,9 +421,9 @@ mod test {
         );
         let weights = weight_texture(&[vec![1.0]], 1);
         let (gpu_target, handle) = upload_target(&gpu, &mut bindless, &asset, &weights);
-        let input = attribute();
+        let input = attributes([1.0; 4], [0.0, 1.0, 0.0], [0.0, 0.0], 1);
 
-        let (positions, attributes) = run_morph(
+        let (positions, deformed) = run_morph(
             &gpu,
             &mut bindless,
             &compute,
@@ -385,14 +432,14 @@ mod test {
             0.0,
             1,
             &[position(0.0, 0.0, 0.0)],
-            &[input],
+            &input,
         );
 
         assert_vec3(positions[0], [1.0, 0.0, 0.0], "position");
-        assert_eq!(attributes[0].normal, input.normal, "missing normal must pass through");
-        assert_eq!(attributes[0].tangent, input.tangent, "missing tangent must pass through");
-        assert_eq!(attributes[0].color, input.color, "missing color must pass through");
-        assert_eq!(attributes[0].uv0, input.uv0, "missing uv must pass through");
+        assert_eq!(deformed.normal[0], input.normal[0], "missing normal must pass through");
+        assert_eq!(deformed.tangent[0], input.tangent[0], "missing tangent must pass through");
+        assert_eq!(deformed.color[0], input.color[0], "missing color must pass through");
+        assert_eq!(deformed.uv0[0], input.uv0[0], "missing uv must pass through");
     }
 
     #[test]
@@ -405,7 +452,7 @@ mod test {
         let weights = weight_texture(&[vec![1.0]], 1);
         let (gpu_target, handle) = upload_target(&gpu, &mut bindless, &asset, &weights);
 
-        let (_, attributes) = run_morph(
+        let (_, deformed) = run_morph(
             &gpu,
             &mut bindless,
             &compute,
@@ -414,11 +461,11 @@ mod test {
             0.0,
             1,
             &[position(0.0, 0.0, 0.0)],
-            &[attribute()],
+            &attributes([1.0; 4], [0.0, 1.0, 0.0], [0.0, 0.0], 1),
         );
 
         let expected = std::f32::consts::FRAC_1_SQRT_2;
-        assert_vec3(attributes[0].normal, [expected, expected, 0.0], "normalized normal");
+        assert_vec3(deformed.normal[0], [expected, expected, 0.0], "normalized normal");
     }
 
     #[test]
@@ -431,9 +478,9 @@ mod test {
         let weights = weight_texture(&[vec![1.0]], 1);
         let (gpu_target, handle) = upload_target(&gpu, &mut bindless, &asset, &weights);
         let input_position = position(1.0, 2.0, 3.0);
-        let input_attribute = attribute();
+        let input = attributes([1.0; 4], [0.0, 1.0, 0.0], [0.0, 0.0], 1);
 
-        let (positions, attributes) = run_morph(
+        let (positions, deformed) = run_morph(
             &gpu,
             &mut bindless,
             &compute,
@@ -442,14 +489,14 @@ mod test {
             0.0,
             0,
             &[input_position],
-            &[input_attribute],
+            &input,
         );
 
         assert_eq!(positions[0], input_position.position);
-        assert_eq!(attributes[0].color, input_attribute.color);
-        assert_eq!(attributes[0].normal, input_attribute.normal);
-        assert_eq!(attributes[0].tangent, input_attribute.tangent);
-        assert_eq!(attributes[0].uv0, input_attribute.uv0);
+        assert_eq!(deformed.color[0], input.color[0]);
+        assert_eq!(deformed.normal[0], input.normal[0]);
+        assert_eq!(deformed.tangent[0], input.tangent[0]);
+        assert_eq!(deformed.uv0[0], input.uv0[0]);
     }
 
     #[test]
@@ -461,10 +508,9 @@ mod test {
         );
         let weights = weight_texture(&[vec![1.0]], 1);
         let (gpu_target, handle) = upload_target(&gpu, &mut bindless, &asset, &weights);
-        let mut input = attribute();
-        input.color = [0.0, 0.0, 0.0, 0.0];
+        let input = attributes([0.0; 4], [0.0, 1.0, 0.0], [0.0, 0.0], 1);
 
-        let (_, attributes) = run_morph(
+        let (_, deformed) = run_morph(
             &gpu,
             &mut bindless,
             &compute,
@@ -473,10 +519,10 @@ mod test {
             0.0,
             1,
             &[position(0.0, 0.0, 0.0)],
-            &[input],
+            &input,
         );
 
-        assert_eq!(attributes[0].color, [1.0, 0.0, 0.0, 0.0], "VEC3 source delta has alpha 0");
+        assert_eq!(deformed.color[0], [1.0, 0.0, 0.0, 0.0], "VEC3 source delta has alpha 0");
     }
 
     #[test]
@@ -489,7 +535,7 @@ mod test {
         let weights = weight_texture(&[vec![1.0]], 1);
         let (gpu_target, handle) = upload_target(&gpu, &mut bindless, &asset, &weights);
 
-        let (_, attributes) = run_morph(
+        let (_, deformed) = run_morph(
             &gpu,
             &mut bindless,
             &compute,
@@ -498,10 +544,10 @@ mod test {
             0.0,
             1,
             &[position(0.0, 0.0, 0.0)],
-            &[attribute()],
+            &attributes([1.0; 4], [0.0, 1.0, 0.0], [0.0, 0.0], 1),
         );
 
-        assert_eq!(attributes[0].uv0, [2.0, 0.0], "uv deltas must not be normalized");
+        assert_eq!(deformed.uv0[0], [2.0, 0.0], "uv deltas must not be normalized");
     }
 
     #[test]
@@ -529,7 +575,7 @@ mod test {
             0.0,
             channels,
             &[position(0.0, 0.0, 0.0)],
-            &[attribute()],
+            &attributes([1.0; 4], [0.0, 1.0, 0.0], [0.0, 0.0], 1),
         );
 
         assert_vec3(positions[0], [0.25, 0.75, 0.0], "static base weights");
@@ -574,7 +620,7 @@ mod test {
             0.0,
             8,
             &[position(0.0, 0.0, 0.0)],
-            &[attribute()],
+            &attributes([1.0; 4], [0.0, 1.0, 0.0], [0.0, 0.0], 1),
         );
 
         assert_vec3(

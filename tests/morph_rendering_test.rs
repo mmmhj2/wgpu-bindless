@@ -152,8 +152,8 @@ mod test {
         let mesh = &draw_list.get_skinned_meshes()[0];
         assert_eq!(mesh.stages(), RigStages::Morph);
         assert_eq!(mesh.final_buffer(), FinalBuffer::MorphOut);
-        assert_eq!(mesh.deformed_buffer_count(), 2, "morph only allocates one buffer pair");
-        assert_eq!(mesh.get_vertex_buffer().len(), 2);
+        assert_eq!(mesh.deformed_buffer_count(), 5, "morph allocates one buffer per attribute slot");
+        assert_eq!(mesh.slot_buffers().len(), 5);
         let player = mesh.player();
 
         let tracks = draw_list.animations().frame(player).expect("the cube has an animation clip");
@@ -179,8 +179,8 @@ mod test {
         let (rest_buffer, final_buffer) = {
             let mesh = &draw_list.get_skinned_meshes()[0];
             (
-                mesh.restpose_vertex_buffers()[0].clone(),
-                mesh.get_vertex_buffer()[0].clone(),
+                mesh.restpose_slot_buffers()[0].clone(),
+                mesh.slot_buffers()[0].clone(),
             )
         };
         let rest_pose = read_positions(gpu.device(), gpu.queue(), &rest_buffer);

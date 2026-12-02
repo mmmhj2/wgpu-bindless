@@ -1,8 +1,8 @@
 //! Headless GPU tests for the skinning compute shader.
 //!
 //! They drive the real pipeline with hand-built buffers and a one-frame animation
-//! texture, then read the deformed vertex buffers back and compare them against a
-//! CPU reference. No window or surface is involved.
+//! texture, then read the deformed per-attribute buffers back and compare them
+//! against a CPU reference. No window or surface is involved.
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod common;
@@ -14,7 +14,7 @@ mod test {
     use rust_renderer::{
         asset::asset_types::{
             texture_asset::TextureAsset,
-            vertex::{VertexBufferOthers, VertexBufferPosition, VertexBufferSkinning},
+            vertex::{VertexBufferPosition, VertexBufferSkinning},
         },
         renderer::{
             context::gpu_context::GpuContext,
@@ -24,6 +24,15 @@ mod test {
         },
     };
     use crate::common;
+
+    /// Per-vertex attribute columns of one dispatch.
+    #[derive(Clone)]
+    struct Attributes {
+        color: Vec<[f32; 4]>,
+        normal: Vec<[f32; 3]>,
+        tangent: Vec<[f32; 4]>,
+        uv0: Vec<[f32; 2]>,
+    }
 
     fn storage_buffer<T: bytemuck::Pod>(
         device: &wgpu::Device,
@@ -61,16 +70,22 @@ mod test {
         animation: &TextureAsset,
         frame: f32,
         positions: &[VertexBufferPosition],
-        attributes: &[VertexBufferOthers],
+        attributes: &Attributes,
         bones: &[VertexBufferSkinning],
-    ) -> (Vec<[f32; 3]>, Vec<VertexBufferOthers>) {
+    ) -> (Vec<[f32; 3]>, Attributes) {
         let device = gpu.device();
         let queue = gpu.queue();
-        assert_eq!(positions.len(), attributes.len());
+        assert_eq!(positions.len(), attributes.color.len());
+        assert_eq!(positions.len(), attributes.normal.len());
+        assert_eq!(positions.len(), attributes.tangent.len());
+        assert_eq!(positions.len(), attributes.uv0.len());
         assert_eq!(positions.len(), bones.len());
 
         let position_bytes = std::mem::size_of_val(positions);
-        let attribute_bytes = std::mem::size_of_val(attributes);
+        let color_bytes = std::mem::size_of_val(&attributes.color[..]);
+        let normal_bytes = std::mem::size_of_val(&attributes.normal[..]);
+        let tangent_bytes = std::mem::size_of_val(&attributes.tangent[..]);
+        let uv0_bytes = std::mem::size_of_val(&attributes.uv0[..]);
 
         // Scoped so the mutable bindless borrow ends before the bind group is
         // built below.
@@ -85,17 +100,25 @@ mod test {
         // Initialize the outputs to zero so a skipped or partially written
         // dispatch cannot pass by comparing against stale input data.
         let zero_positions = vec![VertexBufferPosition { position: [0.0; 3] }; positions.len()];
-        let zero_attributes = vec![VertexBufferOthers {
-            color: [0.0; 4],
-            normal: [0.0; 3],
-            tangent: [0.0; 4],
-            uv0: [0.0; 2],
-        }; attributes.len()];
+        let zero_attributes = Attributes {
+            color: vec![[0.0; 4]; attributes.color.len()],
+            normal: vec![[0.0; 3]; attributes.normal.len()],
+            tangent: vec![[0.0; 4]; attributes.tangent.len()],
+            uv0: vec![[0.0; 2]; attributes.uv0.len()],
+        };
 
+        // Bindings must stay in sync with `gpu_skinning.wgsl`:
+        // inputs (0..4), outputs (5..9), bones (10).
         let position_in = storage_buffer(device, queue, "test position in", positions, wgpu::BufferUsages::empty());
-        let attribute_in = storage_buffer(device, queue, "test attribute in", attributes, wgpu::BufferUsages::empty());
+        let color_in = storage_buffer(device, queue, "test color in", &attributes.color, wgpu::BufferUsages::empty());
+        let normal_in = storage_buffer(device, queue, "test normal in", &attributes.normal, wgpu::BufferUsages::empty());
+        let tangent_in = storage_buffer(device, queue, "test tangent in", &attributes.tangent, wgpu::BufferUsages::empty());
+        let uv0_in = storage_buffer(device, queue, "test uv0 in", &attributes.uv0, wgpu::BufferUsages::empty());
         let position_out = storage_buffer(device, queue, "test position out", &zero_positions, wgpu::BufferUsages::COPY_SRC);
-        let attribute_out = storage_buffer(device, queue, "test attribute out", &zero_attributes, wgpu::BufferUsages::COPY_SRC);
+        let color_out = storage_buffer(device, queue, "test color out", &zero_attributes.color, wgpu::BufferUsages::COPY_SRC);
+        let normal_out = storage_buffer(device, queue, "test normal out", &zero_attributes.normal, wgpu::BufferUsages::COPY_SRC);
+        let tangent_out = storage_buffer(device, queue, "test tangent out", &zero_attributes.tangent, wgpu::BufferUsages::COPY_SRC);
+        let uv0_out = storage_buffer(device, queue, "test uv0 out", &zero_attributes.uv0, wgpu::BufferUsages::COPY_SRC);
         let bones_buffer = storage_buffer(device, queue, "test bones", bones, wgpu::BufferUsages::empty());
 
         let skinning_layout = compute
@@ -106,16 +129,22 @@ mod test {
             layout: skinning_layout,
             entries: &[
                 binding(0, &position_in),
-                binding(1, &attribute_in),
-                binding(2, &position_out),
-                binding(3, &attribute_out),
-                binding(4, &bones_buffer),
+                binding(1, &color_in),
+                binding(2, &normal_in),
+                binding(3, &tangent_in),
+                binding(4, &uv0_in),
+                binding(5, &position_out),
+                binding(6, &color_out),
+                binding(7, &normal_out),
+                binding(8, &tangent_out),
+                binding(9, &uv0_out),
+                binding(10, &bones_buffer),
             ],
         });
 
         let staging = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("test readback"),
-            size: (position_bytes + attribute_bytes) as u64,
+            size: (position_bytes + color_bytes + normal_bytes + tangent_bytes + uv0_bytes) as u64,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -145,7 +174,10 @@ mod test {
             cp.dispatch_workgroups(1, 1, 1);
         }
         encoder.copy_buffer_to_buffer(&position_out, 0, &staging, 0, position_bytes as u64);
-        encoder.copy_buffer_to_buffer(&attribute_out, 0, &staging, position_bytes as u64, attribute_bytes as u64);
+        encoder.copy_buffer_to_buffer(&color_out, 0, &staging, position_bytes as u64, color_bytes as u64);
+        encoder.copy_buffer_to_buffer(&normal_out, 0, &staging, (position_bytes + color_bytes) as u64, normal_bytes as u64);
+        encoder.copy_buffer_to_buffer(&tangent_out, 0, &staging, (position_bytes + color_bytes + normal_bytes) as u64, tangent_bytes as u64);
+        encoder.copy_buffer_to_buffer(&uv0_out, 0, &staging, (position_bytes + color_bytes + normal_bytes + tangent_bytes) as u64, uv0_bytes as u64);
         queue.submit(std::iter::once(encoder.finish()));
 
         staging.slice(..).map_async(wgpu::MapMode::Read, |result| {
@@ -155,11 +187,26 @@ mod test {
 
         let mapped = staging.slice(..).get_mapped_range();
         let deformed_positions: &[VertexBufferPosition] = bytemuck::cast_slice(&mapped[..position_bytes]);
-        let deformed_attributes: &[VertexBufferOthers] = bytemuck::cast_slice(&mapped[position_bytes..]);
+        let deformed_color: &[[f32; 4]] = bytemuck::cast_slice(&mapped[position_bytes..position_bytes + color_bytes]);
+        let deformed_normal: &[[f32; 3]] = bytemuck::cast_slice(
+            &mapped[position_bytes + color_bytes..position_bytes + color_bytes + normal_bytes],
+        );
+        let deformed_tangent: &[[f32; 4]] = bytemuck::cast_slice(
+            &mapped[position_bytes + color_bytes + normal_bytes
+                ..position_bytes + color_bytes + normal_bytes + tangent_bytes],
+        );
+        let deformed_uv0: &[[f32; 2]] = bytemuck::cast_slice(
+            &mapped[position_bytes + color_bytes + normal_bytes + tangent_bytes..],
+        );
 
         (
             deformed_positions.iter().map(|p| p.position).collect(),
-            deformed_attributes.to_vec(),
+            Attributes {
+                color: deformed_color.to_vec(),
+                normal: deformed_normal.to_vec(),
+                tangent: deformed_tangent.to_vec(),
+                uv0: deformed_uv0.to_vec(),
+            },
         )
     }
 
@@ -201,13 +248,36 @@ mod test {
             // Last vertex has no influence at all and must keep its rest pose.
             VertexBufferPosition { position: [5.0, 6.0, 7.0] },
         ];
-        let attributes = [
-            VertexBufferOthers { color: [1.0, 0.0, 0.0, 1.0], normal: [0.0, 1.0, 0.0], tangent: [1.0, 0.0, 0.0, -1.0], uv0: [0.0, 0.0] },
-            VertexBufferOthers { color: [0.0, 1.0, 0.0, 1.0], normal: [1.0, 0.0, 0.0], tangent: [0.0, 1.0, 0.0, 1.0], uv0: [1.0, 0.0] },
-            VertexBufferOthers { color: [0.0, 0.0, 1.0, 1.0], normal: [0.0, 0.0, 1.0], tangent: [1.0, 0.0, 0.0, 1.0], uv0: [0.0, 1.0] },
-            VertexBufferOthers { color: [1.0, 1.0, 1.0, 1.0], normal: [0.0, 1.0, 0.0], tangent: [1.0, 0.0, 0.0, -1.0], uv0: [0.5, 0.5] },
-            VertexBufferOthers { color: [0.0, 0.0, 0.0, 0.0], normal: [0.0, 1.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0], uv0: [0.25, 0.75] },
-        ];
+        let attributes = Attributes {
+            color: vec![
+                [1.0, 0.0, 0.0, 1.0],
+                [0.0, 1.0, 0.0, 1.0],
+                [0.0, 0.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0, 1.0],
+                [0.0, 0.0, 0.0, 0.0],
+            ],
+            normal: vec![
+                [0.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ],
+            tangent: vec![
+                [1.0, 0.0, 0.0, -1.0],
+                [0.0, 1.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0, -1.0],
+                [1.0, 0.0, 0.0, 1.0],
+            ],
+            uv0: vec![
+                [0.0, 0.0],
+                [1.0, 0.0],
+                [0.0, 1.0],
+                [0.5, 0.5],
+                [0.25, 0.75],
+            ],
+        };
         let full_influence = VertexBufferSkinning {
             bone_indices: [0, 0, 0, 0],
             bone_weights: [1.0, 0.0, 0.0, 0.0],
@@ -231,30 +301,32 @@ mod test {
         assert_vec3(deformed_positions[3], [-3.0, 2.0, 0.0], "p3");
         assert_vec3(deformed_positions[4], [5.0, 6.0, 7.0], "p4 (no influence)");
 
-        assert_vec3(deformed_attributes[0].normal, [-1.0, 0.0, 0.0], "n0");
-        assert_vec3(deformed_attributes[1].normal, [0.0, 1.0, 0.0], "n1");
-        assert_vec3(deformed_attributes[2].normal, [0.0, 0.0, 1.0], "n2");
+        assert_vec3(deformed_attributes.normal[0], [-1.0, 0.0, 0.0], "n0");
+        assert_vec3(deformed_attributes.normal[1], [0.0, 1.0, 0.0], "n1");
+        assert_vec3(deformed_attributes.normal[2], [0.0, 0.0, 1.0], "n2");
 
         assert_vec3(
-            [deformed_attributes[0].tangent[0], deformed_attributes[0].tangent[1], deformed_attributes[0].tangent[2]],
+            [deformed_attributes.tangent[0][0], deformed_attributes.tangent[0][1], deformed_attributes.tangent[0][2]],
             [0.0, 1.0, 0.0],
             "t0",
         );
         // Handedness must survive the transform.
-        assert!((deformed_attributes[0].tangent[3] + 1.0).abs() < 1e-6, "t0 handedness should be preserved");
-        assert!((deformed_attributes[1].tangent[3] - 1.0).abs() < 1e-6, "t1 handedness should be preserved");
+        assert!((deformed_attributes.tangent[0][3] + 1.0).abs() < 1e-6, "t0 handedness should be preserved");
+        assert!((deformed_attributes.tangent[1][3] - 1.0).abs() < 1e-6, "t1 handedness should be preserved");
 
         // Attributes that are not transformed must be passed through verbatim.
-        for (index, (before, after)) in attributes.iter().zip(deformed_attributes.iter()).enumerate() {
+        for (index, (before, after)) in attributes.color.iter().zip(deformed_attributes.color.iter()).enumerate() {
             for channel in 0..4 {
                 assert!(
-                    (before.color[channel] - after.color[channel]).abs() < 1e-6,
+                    (before[channel] - after[channel]).abs() < 1e-6,
                     "vertex {index}: color must pass through"
                 );
             }
+        }
+        for (index, (before, after)) in attributes.uv0.iter().zip(deformed_attributes.uv0.iter()).enumerate() {
             for channel in 0..2 {
                 assert!(
-                    (before.uv0[channel] - after.uv0[channel]).abs() < 1e-6,
+                    (before[channel] - after[channel]).abs() < 1e-6,
                     "vertex {index}: uv0 must pass through"
                 );
             }
@@ -278,11 +350,12 @@ mod test {
             // Zero weights in the first slot must be skipped, not multiplied in.
             VertexBufferPosition { position: [1.0, 0.0, 0.0] },
         ];
-        let attributes = [
-            VertexBufferOthers { color: [1.0, 1.0, 1.0, 1.0], normal: [0.0, 1.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0], uv0: [0.0, 0.0] },
-            VertexBufferOthers { color: [1.0, 1.0, 1.0, 1.0], normal: [0.0, 1.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0], uv0: [0.0, 0.0] },
-            VertexBufferOthers { color: [1.0, 1.0, 1.0, 1.0], normal: [0.0, 1.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0], uv0: [0.0, 0.0] },
-        ];
+        let attributes = Attributes {
+            color: vec![[1.0, 1.0, 1.0, 1.0]; 3],
+            normal: vec![[0.0, 1.0, 0.0]; 3],
+            tangent: vec![[1.0, 0.0, 0.0, 1.0]; 3],
+            uv0: vec![[0.0, 0.0]; 3],
+        };
         let bones = [
             VertexBufferSkinning { bone_indices: [0, 1, 0, 0], bone_weights: [0.5, 0.5, 0.0, 0.0] },
             VertexBufferSkinning { bone_indices: [0, 1, 0, 0], bone_weights: [0.0, 1.0, 0.0, 0.0] },
@@ -299,7 +372,7 @@ mod test {
         // The blended normal is normalized after accumulation:
         // 0.5*(0,1,0) + 0.5*(-1,0,0) = (-0.5,0.5,0) -> (-1,1,0)/sqrt(2).
         let expected_normal = [-0.707_106_8, 0.707_106_8, 0.0];
-        assert_vec3(deformed_attributes[0].normal, expected_normal, "blended normal");
+        assert_vec3(deformed_attributes.normal[0], expected_normal, "blended normal");
     }
 
     #[test]
@@ -310,20 +383,24 @@ mod test {
             VertexBufferPosition { position: [1.0, 0.0, 0.0] },
             VertexBufferPosition { position: [2.0, 3.0, 4.0] },
         ];
-        let attributes = [
-            VertexBufferOthers {
-                color: [1.0, 0.0, 0.0, 1.0],
-                normal: [0.0, 1.0, 0.0],
-                tangent: [1.0, 0.0, 0.0, -1.0],
-                uv0: [0.25, 0.75],
-            },
-            VertexBufferOthers {
-                color: [0.0, 1.0, 0.0, 1.0],
-                normal: [1.0, 0.0, 0.0],
-                tangent: [0.0, 1.0, 0.0, 1.0],
-                uv0: [0.5, 0.5],
-            },
-        ];
+        let attributes = Attributes {
+            color: vec![
+                [1.0, 0.0, 0.0, 1.0],
+                [0.0, 1.0, 0.0, 1.0],
+            ],
+            normal: vec![
+                [0.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0],
+            ],
+            tangent: vec![
+                [1.0, 0.0, 0.0, -1.0],
+                [0.0, 1.0, 0.0, 1.0],
+            ],
+            uv0: vec![
+                [0.25, 0.75],
+                [0.5, 0.5],
+            ],
+        };
         let bones = [
             VertexBufferSkinning { bone_indices: [0, 0, 0, 0], bone_weights: [1.0, 0.0, 0.0, 0.0] },
             VertexBufferSkinning { bone_indices: [0, 0, 0, 0], bone_weights: [1.0, 0.0, 0.0, 0.0] },
@@ -336,11 +413,17 @@ mod test {
         for (before, after) in positions.iter().zip(deformed_positions.iter()) {
             assert_eq!(before.position, *after, "identity must preserve the position bit-for-bit");
         }
-        for (before, after) in attributes.iter().zip(deformed_attributes.iter()) {
-            assert_eq!(before.color, after.color, "identity must preserve color");
-            assert_eq!(before.normal, after.normal, "identity must preserve normal");
-            assert_eq!(before.tangent, after.tangent, "identity must preserve tangents, including w");
-            assert_eq!(before.uv0, after.uv0, "identity must preserve uv0");
+        for (before, after) in attributes.color.iter().zip(deformed_attributes.color.iter()) {
+            assert_eq!(*before, *after, "identity must preserve color");
+        }
+        for (before, after) in attributes.normal.iter().zip(deformed_attributes.normal.iter()) {
+            assert_eq!(*before, *after, "identity must preserve normal");
+        }
+        for (before, after) in attributes.tangent.iter().zip(deformed_attributes.tangent.iter()) {
+            assert_eq!(*before, *after, "identity must preserve tangents, including w");
+        }
+        for (before, after) in attributes.uv0.iter().zip(deformed_attributes.uv0.iter()) {
+            assert_eq!(*before, *after, "identity must preserve uv0");
         }
     }
 }

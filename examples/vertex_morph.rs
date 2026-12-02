@@ -14,10 +14,7 @@ use rust_renderer::{
     renderer::{
         drawable::draw_list::{DrawList, DrawableType},
         orchestrator::{RenderOrchestrator, RendererConfig},
-        pipeline::{
-            key::{PipelineKey, VertexLayoutKey},
-            rasterizer_pipeline::UseRasterizerPipeline,
-        },
+        pipeline::key::PipelineKey,
         resources::{
             camera::{CameraPerspective, CameraPerspectiveBuilder},
             lighting::Light,
@@ -113,6 +110,12 @@ impl RendererState for State {
             .ensure_bound(self.orchestrator.device(), self.orchestrator.mesh_layout())
             .ensure_deformation_bound(self.orchestrator.device(), self.orchestrator.compute_pipelines());
 
+        {
+            let (device, pipelines) = self.orchestrator.device_and_pipelines_mut();
+            self.draw_list
+                .ensure_pipelines(device, pipelines, PipelineKey::CookTorrancePbr);
+        }
+
         let draw_list = &self.draw_list;
 
         self.orchestrator.with_frame(|frame| {
@@ -133,11 +136,6 @@ impl RendererState for State {
                     scene.camera.set_active_camera(camera);
                     scene.lighting.upload_lights(gpu.queue(), std::slice::from_ref(&light));
                     scene.bind_globals(gpu.device(), gpu.queue(), render_pass);
-                    render_pass.set_rasterizer_pipeline(scene.pipelines.get_or_create(
-                        gpu.device(),
-                        PipelineKey::CookTorrancePbr,
-                        VertexLayoutKey::BASIC,
-                    ));
 
                     draw_list.draw(DrawableType::OpaqueStatic, render_pass);
                     draw_list.draw(DrawableType::OpaqueSkinned, render_pass);
