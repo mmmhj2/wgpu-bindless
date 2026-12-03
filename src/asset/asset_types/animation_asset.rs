@@ -123,14 +123,19 @@ pub struct MorphTarget {
 }
 
 impl MorphTarget {
-    /// Number of attribute slots the GPU layout and shaders reserve per target.
+    /// Number of attribute blocks the CPU-side validation path recognizes.
     ///
-    /// The slot order is exactly the field order above.
-    /// Growing this count is a layout change the shader and the layout buffer
-    /// must be updated together.
+    /// This is the field order above, and is only used by
+    /// [`Self::attribute_vertex_count`] and the importer's length checks. The
+    /// GPU layout does **not** inherit this order.
+    /// 
+    /// The upload packer lays every mask bit and offset slot out in
+    /// [`crate::renderer::pipeline::vertex_streams::VertexAttribute`] canonical
+    /// order, which is what the morph dispatch immediates index. Growing this
+    /// count is therefore a CPU-side change only.
     pub const CHANNEL_COUNT: usize = 5;
 
-    /// Deltas of one attribute by slot index, in [`Self::CHANNEL_COUNT`] order.
+    /// Deltas of one attribute by field index, in [`Self::CHANNEL_COUNT`] order.
     /// 
     /// TODO: since gltF channels have identical size, as the importer already
     /// enforces, there is no need to pass the channel argument. Maybe two

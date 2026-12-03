@@ -81,6 +81,14 @@ pub struct GpuMorphTargets {
     ///
     /// Buffer should never be zero sized.
     pub deltas: wgpu::Buffer,
+    /// Attributes at least one channel of this target touches.
+    ///
+    /// Static asset-level information: the union of every channel's mask bits,
+    /// shared by every instance. The morphing stage only dispatches (and only
+    /// allocates per-instance output buffers for) these classes; everything
+    /// else is aliased to the rest pose. Can be [`VertexStreamsDescriptor::EMPTY`]
+    /// when no target carries any attribute at all.
+    pub touched: VertexStreamsDescriptor,
     /// One-row weight texture holding the mesh's static `mesh.weights`.
     ///
     /// `None` when the base weights are absent or all zero, i.e. when the mesh

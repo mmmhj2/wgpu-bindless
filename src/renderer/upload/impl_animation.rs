@@ -7,11 +7,14 @@ use crate::{
         animation_asset::{MorphTarget, VertexMorphTargetAsset, MAX_MORPH_TARGETS},
         texture_asset::{Sampler, TexelData, TextureAsset, TextureDimension, TextureFormat},
     },
-    renderer::upload::{
-        context::UploadContext,
-        error::UploadError,
-        gpu_mesh::GpuMorphTargets,
-        gpu_type::GpuAssetType,
+    renderer::{
+        pipeline::vertex_streams::{VertexAttribute, VertexStreamsDescriptor},
+        upload::{
+            context::UploadContext,
+            error::UploadError,
+            gpu_mesh::GpuMorphTargets,
+            gpu_type::GpuAssetType,
+        },
     },
     util::f16::f32_to_f16_bits,
 };
@@ -20,16 +23,20 @@ use crate::{
 ///
 /// An absent attribute sets no mask bit and leaves its offset at zero; a present
 /// one records where its block starts and then appends it.
+///
+/// The mask bit and the offset slot are both the attribute's canonical index
+/// ([`VertexAttribute::index`]), which is what the dispatch immediates index.
 fn push_attribute<const N: usize>(
     deltas: &mut Vec<f32>,
     mask: &mut u32,
-    offset: &mut u32,
-    bit: u32,
+    offsets: &mut [u32; MorphTarget::CHANNEL_COUNT],
+    attribute: VertexAttribute,
     values: Option<&[[f32; N]]>,
 ) {
     let Some(values) = values else { return };
-    *mask |= 1 << bit;
-    *offset = deltas.len() as u32;
+    let slot = attribute.index();
+    *mask |= 1 << slot;
+    offsets[slot] = deltas.len() as u32;
     for value in values {
         deltas.extend_from_slice(value);
     }
@@ -78,15 +85,26 @@ impl GpuAssetType for VertexMorphTargetAsset {
         layout.channel_count = channel_count;
 
         let mut deltas: Vec<f32> = Vec::new();
+        let mut touched = VertexStreamsDescriptor::EMPTY;
+
         for (channel, target) in self.targets.iter().enumerate() {
             let mut mask = 0u32;
             let mut offsets = [0u32; MorphTarget::CHANNEL_COUNT];
 
-            push_attribute(&mut deltas, &mut mask, &mut offsets[0], 0, target.position.as_deref());
-            push_attribute(&mut deltas, &mut mask, &mut offsets[1], 1, target.normal.as_deref());
-            push_attribute(&mut deltas, &mut mask, &mut offsets[2], 2, target.tangent.as_deref());
-            push_attribute(&mut deltas, &mut mask, &mut offsets[3], 3, target.texcoord0.as_deref());
-            push_attribute(&mut deltas, &mut mask, &mut offsets[4], 4, target.color0.as_deref());
+            // Canonical attribute order, not the field order of `MorphTarget`:
+            // the mask bit and the offset slot of an attribute are the same
+            // number, so the shader needs only one `slot` immediate.
+            push_attribute(&mut deltas, &mut mask, &mut offsets, VertexAttribute::Position, target.position.as_deref());
+            push_attribute(&mut deltas, &mut mask, &mut offsets, VertexAttribute::Color, target.color0.as_deref());
+            push_attribute(&mut deltas, &mut mask, &mut offsets, VertexAttribute::Normal, target.normal.as_deref());
+            push_attribute(&mut deltas, &mut mask, &mut offsets, VertexAttribute::Tangent, target.tangent.as_deref());
+            push_attribute(&mut deltas, &mut mask, &mut offsets, VertexAttribute::Texcoord0, target.texcoord0.as_deref());
+
+            for attribute in VertexAttribute::ALL {
+                if mask & (1 << attribute.index()) != 0 {
+                    touched = touched.with(attribute);
+                }
+            }
 
             layout.attribute_masks[channel] = mask;
             layout.attribute_offsets[channel].offsets
@@ -123,6 +141,7 @@ impl GpuAssetType for VertexMorphTargetAsset {
         Ok(GpuMorphTargets {
             layout: layout_buffer,
             deltas: delta_buffer,
+            touched,
             base_weights,
             channel_count,
             base_channels,
