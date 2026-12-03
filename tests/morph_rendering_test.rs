@@ -21,7 +21,10 @@ mod test {
                 draw_list::{DrawList, DrawableType},
                 drawable_mesh_traits::Mesh,
             },
-            pipeline::compute_library::ComputePipelineLibrary,
+            pipeline::{
+                compute_library::ComputePipelineLibrary,
+                vertex_streams::VertexAttribute,
+            },
             resources::{
                 bindless::BindlessResources,
                 gpu_asset_store::{GpuAssetStore, SceneUploadContext},
@@ -151,7 +154,11 @@ mod test {
         let mesh = &draw_list.get_skinned_meshes()[0];
         assert_eq!(mesh.stages(), RigStages::Morph);
         assert_eq!(mesh.final_buffer(), FinalBuffer::MorphOut);
-        assert_eq!(mesh.deformed_buffer_count(), 5, "morph allocates one buffer per attribute slot");
+        assert_eq!(
+            mesh.deformed_buffer_count(),
+            3,
+            "the cube's targets only carry position, normal and tangent; color and uv are never dispatched or allocated"
+        );
         assert_eq!(mesh.slot_buffers().len(), 5);
         let player = mesh.player();
 
@@ -183,6 +190,17 @@ mod test {
             )
         };
         let rest_pose = read_positions(gpu.device(), gpu.queue(), &rest_buffer);
+        // Color is not one of the cube's morph channels: no dispatch touches it,
+        // so the final stream must alias the rest pose for that class.
+        let rest_color = {
+            let mesh = &draw_list.get_skinned_meshes()[0];
+            let slot = VertexAttribute::Color.index();
+            read_bytes(
+                gpu.device(),
+                gpu.queue(),
+                &mesh.restpose_slot_buffers()[slot],
+            )
+        };
         draw_list.animations_mut().update(0.5);
         dispatch_deformation(&draw_list, gpu.device(), gpu.queue(), &bindless, &compute);
         let deformed = read_positions(gpu.device(), gpu.queue(), &final_buffer);
@@ -191,6 +209,16 @@ mod test {
             "morphing must modify at least one final vertex; rest={:?}, deformed={:?}",
             &rest_pose[..rest_pose.len().min(4)],
             &deformed[..deformed.len().min(4)],
+        );
+
+        let final_color = {
+            let mesh = &draw_list.get_skinned_meshes()[0];
+            let slot = VertexAttribute::Color.index();
+            read_bytes(gpu.device(), gpu.queue(), &mesh.slot_buffers()[slot])
+        };
+        assert_eq!(
+            final_color, rest_color,
+            "an untouched attribute class must pass through the rest pose byte for byte"
         );
 
         for _ in 0..FRAMES_TO_DISPATCH {

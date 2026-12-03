@@ -377,7 +377,11 @@ mod test {
             let mesh = &draw_list.get_skinned_meshes()[0];
             assert_eq!(mesh.stages(), RigStages::MorphThenSkin);
             assert_eq!(mesh.final_buffer(), FinalBuffer::SkinOut);
-            assert_eq!(mesh.deformed_buffer_count(), 10, "five per stage: morph_out + skin_out");
+            assert_eq!(
+                mesh.deformed_buffer_count(),
+                6,
+                "one position-only morph output plus a full skin stream set"
+            );
         }
         assert_eq!(draw_list.animations().clips().len(), 2, "two mixed-catalog clips");
 
@@ -434,7 +438,11 @@ mod test {
             let mesh = &draw_list.get_skinned_meshes()[0];
             assert_eq!(mesh.stages(), RigStages::Morph);
             assert_eq!(mesh.final_buffer(), FinalBuffer::MorphOut);
-            assert_eq!(mesh.deformed_buffer_count(), 5);
+            assert_eq!(
+                mesh.deformed_buffer_count(),
+                1,
+                "a position-only target allocates only the position morph output"
+            );
         }
         let player = draw_list.get_skinned_meshes()[0].player();
         assert_eq!(draw_list.animations().player_count(), 1);
