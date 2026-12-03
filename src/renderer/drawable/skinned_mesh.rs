@@ -40,6 +40,30 @@ const OUTPUT_BINDING_OFFSET: u32 = VertexAttribute::ATTRIBUTE_COUNT as u32;
 /// (10) and bone weights (11).
 const BONES_BINDING: u32 = OUTPUT_BINDING_OFFSET * 2;
 
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+struct UnifiedMorphShaderImmediate {
+    tex: u32,
+    frame: f32,
+    channels: u32,
+    attribute_slot: u32,
+    components: u32,
+    flags: u32
+}
+
+impl UnifiedMorphShaderImmediate {
+    pub fn new(tex: u32, frame: f32, channels: u32, attribute_type: VertexAttribute) -> Self {
+        Self {
+            tex,
+            frame,
+            channels,
+            attribute_slot: todo!(),
+            components: todo!(),
+            flags: todo!()
+        }
+    }
+}
+
 /// Per-instance GPU state of an animated mesh.
 ///
 /// Every buffer here is written by a deformation compute shader, so it cannot be
