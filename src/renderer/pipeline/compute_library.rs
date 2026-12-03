@@ -52,7 +52,7 @@ impl ComputePipelineLibrary {
 
         let morphing = GpuVertexMorphingRecipe::new(device);
         let extra_bind_group_layouts = vec![
-            morphing.vertex_io_bind_group_layout().clone(),
+            morphing.dispatch_bind_group_layout().clone(),
             morphing.morph_bind_group_layout().clone(),
         ];
         let (layout, pipeline) = morphing.build_pipeline_and_layout(device, bindless_layout);

@@ -1,5 +1,8 @@
 
-use crate::renderer::pipeline::recipe::bindless_resources_shader_module;
+use crate::renderer::{
+    drawable::skinned_mesh::UnifiedMorphShaderImmediate,
+    pipeline::recipe::bindless_resources_shader_module
+};
 
 /// One storage-buffer entry of a deformation dispatch bind group layout.
 const fn storage_binding(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
@@ -110,46 +113,37 @@ impl ComputeRecipe for GpuSkinningComputeRecipe {
 }
 
 pub(super) struct GpuVertexMorphingRecipe {
-    /// Group 1: the same four vertex I/O storage buffers the skinning shader
-    /// uses.
-    vertex_io_bgl: wgpu::BindGroupLayout,
+    /// Group 1: the class-agnostic input and output vertex streams.
+    ///
+    /// Unlike the skinning shader, which binds ten typed streams, the unified
+    /// morphing shader interprets whichever class the immediates describe.
+    dispatch_bgl: wgpu::BindGroupLayout,
     /// Group 2: the morph layout table and the packed delta buffer.
     morph_bgl: wgpu::BindGroupLayout,
 }
 
 impl GpuVertexMorphingRecipe {
+    /// Group 1 of the morphing pipeline: one input and one output stream.
+    const BGL_MORPH_DISPATCH: [wgpu::BindGroupLayoutEntry; 2] = [
+        // The attribute class this dispatch deforms.
+        storage_binding(0, true),
+        // The deformed attribute class.
+        storage_binding(1, false),
+    ];
+
     /// Predetermined bind group layouts for the morphing compute shader.
     const BGL_MORPHING: [wgpu::BindGroupLayoutEntry; 2] = [
         // Data-driven layout table: channel count, masks and offsets.
-        wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only: true },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        },
+        storage_binding(0, true),
         // Packed attribute deltas for every channel.
-        wgpu::BindGroupLayoutEntry {
-            binding: 1,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only: true },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        },
+        storage_binding(1, true),
     ];
 
     pub fn new(device: &wgpu::Device) -> Self {
-        let vertex_io_bgl = device.create_bind_group_layout(
+        let dispatch_bgl = device.create_bind_group_layout(
             &wgpu::BindGroupLayoutDescriptor {
-                label: Some("GPU vertex deformation I/O bind group"),
-                // No joints are needed: only the ten vertex I/O streams.
-                entries: &GpuSkinningComputeRecipe::BGL_SKINNING[..10],
+                label: Some("GPU vertex morphing dispatch bind group"),
+                entries: &Self::BGL_MORPH_DISPATCH,
             }
         );
         let morph_bgl = device.create_bind_group_layout(
@@ -159,11 +153,11 @@ impl GpuVertexMorphingRecipe {
             }
         );
 
-        Self { vertex_io_bgl, morph_bgl }
+        Self { dispatch_bgl, morph_bgl }
     }
 
-    /// Group 1 layout, shared with the skinning pipeline's first four entries.
-    pub fn vertex_io_bind_group_layout(&self) -> &wgpu::BindGroupLayout { &self.vertex_io_bgl }
+    /// Group 1 layout: the per-dispatch input and output streams.
+    pub fn dispatch_bind_group_layout(&self) -> &wgpu::BindGroupLayout { &self.dispatch_bgl }
 
     /// Group 2 layout, owned by the morphing pipeline.
     pub fn morph_bind_group_layout(&self) -> &wgpu::BindGroupLayout { &self.morph_bgl }
@@ -171,12 +165,12 @@ impl GpuVertexMorphingRecipe {
 
 impl ComputeRecipe for GpuVertexMorphingRecipe {
     const LABEL: &'static str = "GPU Vertex morphing";
-    const SHADER_STRING: &'static str = include_str!("shaders/gpu_vertex_morph.wgsl");
+    const SHADER_STRING: &'static str = include_str!("shaders/gpu_vertex_morph_unified.wgsl");
     const ENTRY_POINT: &'static str = "cs_main";
-    /// `{ tex: u32, frame: f32, channels: u32 }`.
-    const IMMEDIATE_SIZE: u32 = (std::mem::size_of::<u32>() * 3) as u32;
+
+    const IMMEDIATE_SIZE: u32 = (std::mem::size_of::<UnifiedMorphShaderImmediate>()) as u32;
 
     fn get_extra_bind_groups<'a>(&'a self) -> Vec<Option<&'a wgpu::BindGroupLayout>> {
-        vec![Some(&self.vertex_io_bgl), Some(&self.morph_bgl)]
+        vec![Some(&self.dispatch_bgl), Some(&self.morph_bgl)]
     }
 }

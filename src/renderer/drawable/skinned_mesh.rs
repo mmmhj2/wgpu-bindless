@@ -26,42 +26,77 @@ use crate::{
 /// Workgroup size declared by both deformation compute shaders.
 const DEFORMATION_WORKGROUP_SIZE: u32 = 64;
 
-/// Group-1 binding offset of the output streams in the deformation shaders.
+/// Group-1 binding offset of the output streams in the skinning shader.
 ///
-/// Both deformation shaders bind five per-attribute input streams (bindings
-/// 0..4), then five output streams, then (skinning only) the bones buffer. The
-/// binding table must stay in sync with `gpu_vertex_morph.wgsl` and
-/// `gpu_skinning.wgsl`.
+/// The skinning shader still binds five typed input streams (bindings 0..4),
+/// then five output streams, then the bones buffer. The table must stay in sync
+/// with `gpu_skinning.wgsl`. The morphing shader has no typed bindings left
+/// (see `gpu_vertex_morph_unified.wgsl`).
 const OUTPUT_BINDING_OFFSET: u32 = VertexAttribute::ATTRIBUTE_COUNT as u32;
 /// Group-1 binding of the bone attributes in the skinning shader.
 ///
-/// Both deformation shaders bind five per-attribute input streams (bindings
-/// 0..4), then five output streams, then (skinning only) the bone indices
-/// (10) and bone weights (11).
+/// Five per-attribute input streams (bindings 0..4), five output streams, then
+/// the bone indices (10) and bone weights (11).
 const BONES_BINDING: u32 = OUTPUT_BINDING_OFFSET * 2;
 
+/// One morphing dispatch's immediate block.
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
-struct UnifiedMorphShaderImmediate {
+pub struct UnifiedMorphShaderImmediate {
+    /// Bindless index of the baked weight texture or the base-weight texture.
     tex: u32,
+    /// Fractional row the weights are sampled at.
     frame: f32,
+    /// Number of weights to consume. Zero means "copy the rest pose".
     channels: u32,
+    /// Canonical slot ([`VertexAttribute::index`]) this dispatch deforms.
     attribute_slot: u32,
+    /// Packed component counts: `components | (delta_components << 16)`.
+    ///
+    /// Mirrors `components_and_delta_components` in the shader, where the low
+    /// half is the stream stride and the high half the delta stride (the
+    /// tangent delta stores three components even though its stream has four).
     components: u32,
-    flags: u32
+    /// Behavioral flags, see [`FLAG_NORMALIZE3`] and [`FLAG_PRESERVE_LANE3`].
+    flags: u32,
 }
 
 impl UnifiedMorphShaderImmediate {
+    pub const FLAG_NORMALIZE3: u32 = 1 << 0;
+    pub const FLAG_PRESERVE_LANE3: u32 = 1 << 1;
+    /// Build the immediate block of one attribute class.
+    ///
+    /// The `(components, delta_components, flags)` table below is the host-side
+    /// description of every class the morph shader knows about.
     pub fn new(tex: u32, frame: f32, channels: u32, attribute_type: VertexAttribute) -> Self {
+        let (components, delta_components, flags) = match attribute_type {
+            VertexAttribute::Position => (3, 3, 0),
+            VertexAttribute::Color => (4, 4, 0),
+            VertexAttribute::Normal => (3, 3, Self::FLAG_NORMALIZE3),
+            VertexAttribute::Tangent => (4, 3, Self::FLAG_NORMALIZE3 | Self::FLAG_PRESERVE_LANE3),
+            VertexAttribute::Texcoord0 => (2, 2, 0),
+        };
+        debug_assert_eq!(
+            u64::from(components) * 4,
+            attribute_type.size(),
+            "the stream stride must match the attribute format"
+        );
+
         Self {
             tex,
             frame,
             channels,
-            attribute_slot: todo!(),
-            components: todo!(),
-            flags: todo!()
+            attribute_slot: attribute_type.index() as u32,
+            components: components | (delta_components << 16),
+            flags,
         }
     }
+
+    /// Stream stride of this dispatch, in `f32` components.
+    pub fn components(&self) -> u32 { self.components & 0xFFFF }
+
+    /// Delta stride of this dispatch, in `f32` components.
+    pub fn delta_components(&self) -> u32 { self.components >> 16 }
 }
 
 /// Per-instance GPU state of an animated mesh.
@@ -71,16 +106,23 @@ impl UnifiedMorphShaderImmediate {
 #[derive(Debug)]
 struct AnimationState {
     /// Morphing output streams, per attribute, in canonical slot order.
-    morph_out: Option<SlotBuffers>,
+    morph_out: Option<[Option<wgpu::Buffer>; VertexAttribute::ATTRIBUTE_COUNT]>,
+    /// The stream set the next stage reads after morphing, in canonical slot order.
+    morph_source: SlotBuffers,
     /// Skinning output streams, per attribute, in canonical slot order.
     skin_out: Option<SlotBuffers>,
 
     /// Group 1 and 2 of the morphing pipeline.
     ///
+    /// Group 1 is materialized once per touched attribute class, in canonical
+    /// slot order, because the morphing shader takes its semantics from the
+    /// immediates rather than from the bindings. Untouched classes get no bind
+    /// group at all.
+    ///
     /// Materialized by [`AnimatedMesh::ensure_deformation_bound`], because the
     /// dispatch layouts belong to the compute pipelines and do not exist when
     /// the mesh is created.
-    morph_dispatch_bg: Option<[wgpu::BindGroup; 2]>,
+    morph_dispatch_bg: Option<([Option<wgpu::BindGroup>; VertexAttribute::ATTRIBUTE_COUNT], wgpu::BindGroup)>,
     /// Group 1 of the skinning pipeline.
     skin_dispatch_bg: Option<wgpu::BindGroup>,
 }
@@ -93,8 +135,11 @@ struct AnimationState {
 ///
 /// Contrary to static meshes, animated meshes are *never* instanced: every
 /// instance owns its own deformed vertex buffers and its own model matrix.
-/// They must also carry every attribute, because the deformation stages read
-/// and write each per-attribute stream (see `pipeline::vertex_streams`).
+/// They must also carry every attribute: the skinning stage reads and writes
+/// each per-attribute stream, and the rasterizer binds a complete stream set
+/// from whichever stage ran last (see [`pipeline::vertex_streams`]). The morphing
+/// stage itself only touches the classes its target carries, and aliases the
+/// rest pose for the others.
 ///
 /// Bind groups are deferred.  Mesh creation therefore needs no pipeline layout.
 /// - the model-matrix group is created by [`Self::ensure_bound`]
@@ -148,7 +193,7 @@ impl AnimatedMesh {
             world_matrix.as_slice(),
         )?;
 
-        let animation = Self::create_stages(device, &geometry, stages);
+        let animation = Self::create_stages(device, &geometry, stages, morph_targets.as_deref());
 
         Ok(Self {
             geometry,
@@ -193,7 +238,8 @@ impl AnimatedMesh {
     /// Panic
     /// ---
     /// Panics if animated meshes does not carry every attribute, because the
-    /// deformation stages read and write each per-attribute stream.
+    /// skinning stage indexes each per-attribute stream and the rasterizer binds
+    /// a complete stream set.
     pub(crate) fn ensure_deformation_bound(
         &mut self,
         device: &wgpu::Device,
@@ -216,26 +262,26 @@ impl AnimatedMesh {
                 .as_ref()
                 .expect("a morphing plan allocates morph output buffers");
 
-            // Group 1: rest-pose streams in (bindings 0..4), morph outputs
-            // (bindings 5..9).
-            let mut entries: Vec<wgpu::BindGroupEntry<'_>> = VertexAttribute::ALL
-                .iter()
-                .enumerate()
-                .map(|(slot, _)| Self::storage_entry(slot as u32, &self.geometry.restpose_slot_buffers[slot]))
-                .collect();
-            entries.extend(
-                morph_out.iter().enumerate().map(|(slot, buffer)| {
-                    Self::storage_entry(OUTPUT_BINDING_OFFSET + slot as u32, buffer)
-                }),
-            );
-
-            let group1 = bindings.create_dispatch_bind_group(
-                device,
-                ComputePipelineKey::GpuVertexMorphing,
-                "morphing dispatch bind group 1",
-                0,
-                &entries,
-            );
+            // Group 1: one bind group per touched attribute class, in canonical
+            // slot order. Untouched classes own no output buffer and therefore no bind group.
+            let class_groups: [Option<wgpu::BindGroup>; VertexAttribute::ATTRIBUTE_COUNT] =
+                std::array::from_fn(|slot| {
+                    let output = morph_out[slot].as_ref()?;
+                    let label = format!(
+                        "morphing dispatch bind group 1 ({:?})",
+                        VertexAttribute::ALL[slot]
+                    );
+                    Some(bindings.create_dispatch_bind_group(
+                        device,
+                        ComputePipelineKey::GpuVertexMorphing,
+                        &label,
+                        0,
+                        &[
+                            Self::storage_entry(0, &self.geometry.restpose_slot_buffers[slot]),
+                            Self::storage_entry(1, output),
+                        ],
+                    ))
+                });
             let group2 = bindings.create_dispatch_bind_group(
                 device,
                 ComputePipelineKey::GpuVertexMorphing,
@@ -246,7 +292,7 @@ impl AnimatedMesh {
                     Self::storage_entry(1, &target.deltas),
                 ],
             );
-            animation.morph_dispatch_bg = Some([group1, group2]);
+            animation.morph_dispatch_bg = Some((class_groups, group2));
         }
 
         if self.stages.skins() && animation.skin_dispatch_bg.is_none() {
@@ -265,10 +311,7 @@ impl AnimatedMesh {
                 .as_ref()
                 .expect("a skinning plan requires per-vertex bone weights");
 
-            let input: &SlotBuffers = match &animation.morph_out {
-                Some(morph_out) => morph_out,
-                None => &self.geometry.restpose_slot_buffers,
-            };
+            let input: &SlotBuffers = &animation.morph_source;
 
             // Group 1: input streams (bindings 0..4), skin outputs (5..9),
             // bone indices (10), bone weights (11).
@@ -300,15 +343,36 @@ impl AnimatedMesh {
         device: &wgpu::Device,
         geometry: &GpuSkinnedMesh,
         stages: RigStages,
+        morph_targets: Option<&GpuMorphTargets>,
     ) -> Option<AnimationState> {
         if stages.is_empty() {
             return None;
         }
 
+        let morph_out: Option<[Option<wgpu::Buffer>; VertexAttribute::ATTRIBUTE_COUNT]> =
+            stages.morphs().then(|| {
+                let touched = morph_targets
+                    .expect("a morphing plan requires a morph target asset")
+                    .touched;
+                std::array::from_fn(|slot| {
+                    let attribute = VertexAttribute::ALL[slot];
+                    touched.contains(attribute).then(|| {
+                        Self::create_deformed_buffer(device, geometry.vertex_count, "morph", attribute)
+                    })
+                })
+            });
+
+        let morph_source: SlotBuffers = std::array::from_fn(|slot| {
+            morph_out
+                .as_ref()
+                .and_then(|morph_out| morph_out[slot].as_ref())
+                .unwrap_or(&geometry.restpose_slot_buffers[slot])
+                .clone()
+        });
+
         Some(AnimationState {
-            morph_out: stages.morphs().then(|| {
-                Self::create_deformed_buffers(device, geometry.vertex_count, "morph")
-            }),
+            morph_out,
+            morph_source,
             skin_out: stages.skins().then(|| {
                 Self::create_deformed_buffers(device, geometry.vertex_count, "skin")
             }),
@@ -317,26 +381,33 @@ impl AnimatedMesh {
         })
     }
 
-    /// Allocate the per-attribute deformed buffers of one stage.
+    /// Allocate one per-stage deformed buffer holding `attribute`.
+    fn create_deformed_buffer(
+        device: &wgpu::Device,
+        vertex_count: u32,
+        stage: &str,
+        attribute: VertexAttribute,
+    ) -> wgpu::Buffer {
+        let label = format!("{stage} deformed {attribute:?}");
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(&label),
+            size: u64::from(vertex_count) * attribute.size(),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        })
+    }
+
+    /// Allocate the full per-attribute stream set of one stage.
     ///
-    /// Every stage output is a complete stream set (one buffer per attribute,
-    /// sized by the attribute), so the rasterizer binds whichever stage ran
-    /// last as a whole (see [`FinalBuffer`]).
+    /// Used by the skinning stage, which always writes every slot. If untouched,
+    /// original vertex attributes are simply copied to the output.
     fn create_deformed_buffers(
         device: &wgpu::Device,
         vertex_count: u32,
         stage: &str,
     ) -> SlotBuffers {
-        let vertex_count = u64::from(vertex_count);
         std::array::from_fn(|slot| {
-            let attribute = VertexAttribute::ALL[slot];
-            let label = format!("{stage} deformed {attribute:?}");
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(&label),
-                size: vertex_count * attribute.size(),
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_SRC,
-                mapped_at_creation: false,
-            })
+            Self::create_deformed_buffer(device, vertex_count, stage, VertexAttribute::ALL[slot])
         })
     }
 
@@ -370,20 +441,29 @@ impl AnimatedMesh {
 
     /// Number of per-instance deformed buffers allocated by this mesh.
     ///
-    /// Five per stage: one per attribute slot.
+    /// One per attribute class the morph target touches, plus a full set of
+    /// five when the rig also skins.
     pub fn deformed_buffer_count(&self) -> usize {
-        const SLOT_COUNT: usize = VertexAttribute::ATTRIBUTE_COUNT;
         self.animation.as_ref().map_or(0, |animation| {
-            animation.morph_out.as_ref().map_or(0, |_| SLOT_COUNT)
-                + animation.skin_out.as_ref().map_or(0, |_| SLOT_COUNT)
+            let morph = animation.morph_out.as_ref().map_or(0, |morph_out| {
+                morph_out.iter().filter(|buffer| buffer.is_some()).count()
+            });
+            let skin = animation
+                .skin_out
+                .as_ref()
+                .map_or(0, |_| VertexAttribute::ATTRIBUTE_COUNT);
+            morph + skin
         })
     }
 
-    /// Record the morphing dispatch, if the rig has a morph stage.
+    /// Record the morphing dispatches, if the rig has a morph stage.
     ///
     /// The caller must already have bound group 0 (bindless resources). A
     /// missing clip track uses the target's base weights, or the `channels = 0`
     /// rest-pose copy when the target has no base weights.
+    ///
+    /// One dispatch per *touched* attribute. A target that touches no class at
+    /// all records no dispatch.
     pub fn morph_with(&self, cp: &mut wgpu::ComputePass, frame: Option<TrackSample>) {
         let Some(animation) = &self.animation else { return };
         if !self.stages.morphs() {
@@ -393,7 +473,7 @@ impl AnimatedMesh {
             .morph_targets
             .as_ref()
             .expect("a morphing plan requires a morph target asset");
-        let dispatch_bg = animation.morph_dispatch_bg.as_ref().expect(
+        let (class_groups, shared_group) = animation.morph_dispatch_bg.as_ref().expect(
             "morph dispatch bind group is not initialized: call `DrawList::ensure_deformation_bound` before the deformation pass",
         );
 
@@ -407,17 +487,21 @@ impl AnimatedMesh {
             },
         };
 
-        cp.set_bind_group(1, Some(&dispatch_bg[0]), &[]);
-        cp.set_bind_group(2, &dispatch_bg[1], &[]);
+        // Group 2 is shared by every class: the layout table and the deltas.
+        cp.set_bind_group(2, shared_group, &[]);
 
-        // Layout must stay in sync with `Immediate` in `gpu_vertex_morph.wgsl`.
-        let mut immediates = [0u8; 12];
-        immediates[..4].copy_from_slice(&texture.to_ne_bytes());
-        immediates[4..8].copy_from_slice(&frame.to_le_bytes());
-        immediates[8..].copy_from_slice(&channels.to_le_bytes());
-        cp.set_immediates(0, &immediates);
+        let workgroups = self.geometry.vertex_count.div_ceil(DEFORMATION_WORKGROUP_SIZE);
+        for attribute in VertexAttribute::ALL {
+            // No channel touches this class, so its morph output would be a
+            // verbatim copy of the rest pose, which `morph_source` already
+            // aliases. Skip the dispatch instead of copying.
+            let Some(class_group) = &class_groups[attribute.index()] else { continue };
 
-        cp.dispatch_workgroups(self.geometry.vertex_count.div_ceil(DEFORMATION_WORKGROUP_SIZE), 1, 1);
+            let immediates = UnifiedMorphShaderImmediate::new(texture, frame, channels, attribute);
+            cp.set_bind_group(1, Some(class_group), &[]);
+            cp.set_immediates(0, bytemuck::bytes_of(&immediates));
+            cp.dispatch_workgroups(workgroups, 1, 1);
+        }
     }
 
     /// Record the skinning dispatch, if the rig has a skin stage.
@@ -496,9 +580,8 @@ impl Mesh for AnimatedMesh {
             FinalBuffer::MorphOut => self
                 .animation
                 .as_ref()
-                .and_then(|animation| animation.morph_out.as_ref())
-                .expect("a morphing plan has morph output buffers")
-                .as_slice(),
+                .map(|animation| animation.morph_source.as_slice())
+                .expect("a morphing plan composes a morph source"),
             FinalBuffer::SkinOut => self
                 .animation
                 .as_ref()
