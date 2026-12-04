@@ -26,18 +26,12 @@ use crate::{
 /// Workgroup size declared by both deformation compute shaders.
 const DEFORMATION_WORKGROUP_SIZE: u32 = 64;
 
-/// Group-1 binding offset of the output streams in the skinning shader.
-///
-/// The skinning shader still binds five typed input streams (bindings 0..4),
-/// then five output streams, then the bones buffer. The table must stay in sync
-/// with `gpu_skinning.wgsl`. The morphing shader has no typed bindings left
-/// (see `gpu_vertex_morph_unified.wgsl`).
-const OUTPUT_BINDING_OFFSET: u32 = VertexAttribute::ATTRIBUTE_COUNT as u32;
-/// Group-1 binding of the bone attributes in the skinning shader.
-///
-/// Five per-attribute input streams (bindings 0..4), five output streams, then
-/// the bone indices (10) and bone weights (11).
-const BONES_BINDING: u32 = OUTPUT_BINDING_OFFSET * 2;
+/// Attributes that are mutated by the skinning phase.
+const SKINNING_ATTRIBUTES: [VertexAttribute; 3] = [
+    VertexAttribute::Position,
+    VertexAttribute::Normal,
+    VertexAttribute::Tangent
+];
 
 /// One morphing dispatch's immediate block.
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -107,9 +101,17 @@ impl UnifiedMorphShaderImmediate {
 struct AnimationState {
     /// Morphing output streams, per attribute, in canonical slot order.
     morph_out: Option<[Option<wgpu::Buffer>; VertexAttribute::ATTRIBUTE_COUNT]>,
-    /// The stream set the next stage reads after morphing, in canonical slot order.
+    /// Source for the next stage after morphing, in canonical slot order.
+    /// 
+    /// Constructed with [`morph_out`] and defaulted to the rest pose if an
+    /// attribute is untouched by the morphing.
     morph_source: SlotBuffers,
-    /// Skinning output streams, per attribute, in canonical slot order.
+    /// Skinning output streams, if exists.
+    /// 
+    /// As of now, only three attributes: position, normal and tangent are
+    /// modified by the skinning shader. Buffers for these attributes are
+    /// always allocated independently. Other attributes reuses input buffers
+    /// instead.
     skin_out: Option<SlotBuffers>,
 
     /// Group 1 and 2 of the morphing pipeline.
@@ -299,34 +301,30 @@ impl AnimatedMesh {
             let skin_out = animation
                 .skin_out
                 .as_ref()
-                .expect("a skinning plan allocates skin output buffers");
+                .expect("a skinning plan should allocate skin output buffers, but no output buffer is found");
             let skinning_indices = self
                 .geometry
                 .skinning_indices_buffer
                 .as_ref()
-                .expect("a skinning plan requires per-vertex bone indices");
+                .expect("a skinning plan requires per-vertex bone indices, but no index buffer is found");
             let skinning_weights = self
                 .geometry
                 .skinning_weights_buffer
                 .as_ref()
-                .expect("a skinning plan requires per-vertex bone weights");
+                .expect("a skinning plan requires per-vertex bone weights, but no weight buffer is found");
 
             let input: &SlotBuffers = &animation.morph_source;
 
-            // Group 1: input streams (bindings 0..4), skin outputs (5..9),
-            // bone indices (10), bone weights (11).
-            let mut entries: Vec<wgpu::BindGroupEntry<'_>> = VertexAttribute::ALL
-                .iter()
-                .enumerate()
-                .map(|(slot, _)| Self::storage_entry(slot as u32, &input[slot]))
-                .collect();
-            entries.extend(
-                skin_out.iter().enumerate().map(|(slot, buffer)| {
-                    Self::storage_entry(OUTPUT_BINDING_OFFSET + slot as u32, buffer)
-                }),
-            );
-            entries.push(Self::storage_entry(BONES_BINDING, skinning_indices));
-            entries.push(Self::storage_entry(BONES_BINDING + 1, skinning_weights));
+            let mut entries: Vec<wgpu::BindGroupEntry<'_>> = Vec::new();
+            log::debug!("binding buffer {:?} to slot 0", input[VertexAttribute::Position.index()]);
+            entries.push(Self::storage_entry(0, &input[VertexAttribute::Position.index()]));
+            entries.push(Self::storage_entry(1, &input[VertexAttribute::Normal.index()]));
+            entries.push(Self::storage_entry(2, &input[VertexAttribute::Tangent.index()]));
+            entries.push(Self::storage_entry(3, &skin_out[VertexAttribute::Position.index()]));
+            entries.push(Self::storage_entry(4, &skin_out[VertexAttribute::Normal.index()]));
+            entries.push(Self::storage_entry(5, &skin_out[VertexAttribute::Tangent.index()]));
+            entries.push(Self::storage_entry(6, skinning_indices));
+            entries.push(Self::storage_entry(7, skinning_weights));
 
             animation.skin_dispatch_bg = Some(bindings.create_dispatch_bind_group(
                 device,
@@ -361,7 +359,8 @@ impl AnimatedMesh {
                     })
                 })
             });
-
+        
+        // Takes in morph_out and replace None with restpose buffers
         let morph_source: SlotBuffers = std::array::from_fn(|slot| {
             morph_out
                 .as_ref()
@@ -370,12 +369,22 @@ impl AnimatedMesh {
                 .clone()
         });
 
+        let skin_out = stages.skins().then(|| {
+            let mut ret = morph_source.clone();
+            SKINNING_ATTRIBUTES.iter().for_each(|&attribute| {
+                ret[attribute.index()] = Self::create_deformed_buffer(
+                        device,
+                        geometry.vertex_count,
+                        "skinning",
+                        attribute);
+            });
+            ret
+        });
+
         Some(AnimationState {
             morph_out,
             morph_source,
-            skin_out: stages.skins().then(|| {
-                Self::create_deformed_buffers(device, geometry.vertex_count, "skin")
-            }),
+            skin_out,
             morph_dispatch_bg: None,
             skin_dispatch_bg: None,
         })
@@ -394,20 +403,6 @@ impl AnimatedMesh {
             size: u64::from(vertex_count) * attribute.size(),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
-        })
-    }
-
-    /// Allocate the full per-attribute stream set of one stage.
-    ///
-    /// Used by the skinning stage, which always writes every slot. If untouched,
-    /// original vertex attributes are simply copied to the output.
-    fn create_deformed_buffers(
-        device: &wgpu::Device,
-        vertex_count: u32,
-        stage: &str,
-    ) -> SlotBuffers {
-        std::array::from_fn(|slot| {
-            Self::create_deformed_buffer(device, vertex_count, stage, VertexAttribute::ALL[slot])
         })
     }
 
@@ -580,14 +575,16 @@ impl Mesh for AnimatedMesh {
             FinalBuffer::MorphOut => self
                 .animation
                 .as_ref()
-                .map(|animation| animation.morph_source.as_slice())
-                .expect("a morphing plan composes a morph source"),
+                .expect("animation state should be ready before rendering")
+                .morph_source.as_slice(),
             FinalBuffer::SkinOut => self
                 .animation
                 .as_ref()
-                .and_then(|animation| animation.skin_out.as_ref())
-                .expect("a skinning plan has skin output buffers")
-                .as_slice(),
+                .expect("animation state should be ready before rendering")
+                .skin_out
+                .as_ref()
+                .expect("a skinning animation should have skinning buffers ready")
+                .as_slice()
         }
     }
     fn get_vertex_draw_count(&self) -> u32 { self.geometry.vertex_draw_count }

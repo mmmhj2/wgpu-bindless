@@ -6,10 +6,6 @@ struct Position {
     position: array<f32, 3>
 }
 
-struct Color {
-    color: array<f32, 4>
-}
-
 struct Normal {
     normal: array<f32, 3>
 }
@@ -18,34 +14,22 @@ struct Tangent {
     tangent: array<f32, 4>
 }
 
-struct Uv0 {
-    uv0: array<f32, 2>
-}
-
 @group(1) @binding(0)
 var<storage, read> position_in: array<Position>;
 @group(1) @binding(1)
-var<storage, read> color_in: array<Color>;
-@group(1) @binding(2)
 var<storage, read> normal_in: array<Normal>;
-@group(1) @binding(3)
+@group(1) @binding(2)
 var<storage, read> tangent_in: array<Tangent>;
-@group(1) @binding(4)
-var<storage, read> uv0_in: array<Uv0>;
-@group(1) @binding(5)
+@group(1) @binding(3)
 var<storage, read_write> position_out: array<Position>;
-@group(1) @binding(6)
-var<storage, read_write> color_out: array<Color>;
-@group(1) @binding(7)
+@group(1) @binding(4)
 var<storage, read_write> normal_out: array<Normal>;
-@group(1) @binding(8)
+@group(1) @binding(5)
 var<storage, read_write> tangent_out: array<Tangent>;
-@group(1) @binding(9)
-var<storage, read_write> uv0_out: array<Uv0>;
 
-@group(1) @binding(10)
+@group(1) @binding(6)
 var<storage, read> bone_indices: array<vec4<u32>>;
-@group(1) @binding(11)
+@group(1) @binding(7)
 var<storage, read> bone_weights: array<vec4<f32>>;
 
 struct Immediate {
@@ -94,10 +78,8 @@ fn unpack_tangent(v: array<f32, 4>) -> vec3<f32> {
 /// Copy one vertex from the input streams to the output streams.
 fn copy_vertex(index: u32) {
     position_out[index].position = position_in[index].position;
-    color_out[index].color = color_in[index].color;
     normal_out[index].normal = normal_in[index].normal;
     tangent_out[index].tangent = tangent_in[index].tangent;
-    uv0_out[index].uv0 = uv0_in[index].uv0;
 }
 
 @compute @workgroup_size(64, 1, 1)
@@ -158,11 +140,8 @@ fn cs_main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     }
 
     position_out[index].position = array<f32, 3>(skinned_position.x, skinned_position.y, skinned_position.z);
-
     // Attributes that are not transformed must be passed through verbatim.
-    color_out[index].color = color_in[index].color;
     normal_out[index].normal = array<f32, 3>(skinned_normal.x, skinned_normal.y, skinned_normal.z);
     // The w component carries the tangent handedness and must survive unchanged.
     tangent_out[index].tangent = array<f32, 4>(skinned_tangent.x, skinned_tangent.y, skinned_tangent.z, tangent_in[index].tangent[3]);
-    uv0_out[index].uv0 = uv0_in[index].uv0;
 }

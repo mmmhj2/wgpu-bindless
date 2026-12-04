@@ -68,22 +68,18 @@ impl GpuSkinningComputeRecipe {
     ///
     /// Note: Texture with baked animation can use bindless slots (if 2D only, recommended)
     /// or go here (if is 2D array or 3D).
-    const BGL_SKINNING: [wgpu::BindGroupLayoutEntry; 12] = [
-        // Vertex streams in: position, color, normal, tangent, uv0.
+    const BGL_SKINNING: [wgpu::BindGroupLayoutEntry; 8] = [
+        // Vertex streams in: position, normal, tangent.
         storage_binding(0, true),
         storage_binding(1, true),
         storage_binding(2, true),
-        storage_binding(3, true),
-        storage_binding(4, true),
-        // Vertex streams out: position, color, normal, tangent, uv0.
+        // Vertex streams out: position, normal, tangent.
+        storage_binding(3, false),
+        storage_binding(4, false),
         storage_binding(5, false),
-        storage_binding(6, false),
-        storage_binding(7, false),
-        storage_binding(8, false),
-        storage_binding(9, false),
         // Bone indices and weights (skinning only).
-        storage_binding(10, true),
-        storage_binding(11, true),
+        storage_binding(6, true),
+        storage_binding(7, true),
     ];
 
     pub fn new(device: &wgpu::Device) -> Self {
