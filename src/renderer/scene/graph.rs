@@ -36,7 +36,7 @@ impl SceneNode {
 pub struct MeshInstanceRef<'a> {
     /// Index of the owning node in [`SceneGraph::nodes`].
     pub node_index: usize,
-    /// Static-mesh subasset name (one per primitive).
+    /// Static-mesh or deformable-mesh subasset name (one per primitive).
     pub mesh_subasset_name: &'a str,
     /// World matrix of the owning node, column-major.
     pub world_matrix: [[f32; 4]; 4],
@@ -224,11 +224,12 @@ impl SceneGraph {
 
     /// Group every mesh instance by primitive name, in first-seen order.
     ///
-    /// This method only groups meshes into plans, and no actual upload is
-    /// performed (See [`prepare_scene`]). Whether or not multiple meshes are
-    /// grouped and actually instanced is determined at upload time.
-    /// 
-    /// [`prepare_scene`]: crate::renderer::resources::gpu_asset_store::GpuAssetStore::prepare_scene
+    /// This method only groups meshes into plans, and no classification or
+    /// upload is performed (see [`ScenePlanner::plan`]). Whether a primitive is
+    /// a static batch or a deformable rig, and whether instances are grouped, is
+    /// decided by the scene planner only.
+    ///
+    /// [`ScenePlanner::plan`]: crate::renderer::resources::scene_plan::ScenePlanner::plan
     pub fn plan_mesh_batches(&self) -> Vec<MeshBatchPlan<'_>> {
         plan_batches(self)
     }
@@ -362,6 +363,9 @@ mod test {
         };
         let graph = SceneGraph::from_asset(&asset);
 
+        // Expected world matrices, written out instead of re-derived from
+        // `mesh_instances`, so a wrong extraction order cannot hide behind the
+        // same order in both views.
         let plans = graph.plan_mesh_batches();
         assert_eq!(
             plans
@@ -370,14 +374,11 @@ mod test {
                 .collect::<Vec<_>>(),
             vec!["mesh.a", "mesh.b"]
         );
-
-        for plan in &plans {
-            let expected: Vec<_> = graph
-                .mesh_instances()
-                .filter(|instance| instance.mesh_subasset_name == plan.mesh_subasset_name)
-                .map(|instance| instance.world_matrix)
-                .collect();
-            assert_eq!(plan.world_matrices, expected);
-        }
+        assert_eq!(plans[0].world_matrices.len(), 3);
+        assert_translation(&plans[0].world_matrices[0], [1.0, 0.0, 0.0]);
+        assert_translation(&plans[0].world_matrices[1], [1.0, 2.0, 0.0]);
+        assert_translation(&plans[0].world_matrices[2], [4.0, 0.0, 0.0]);
+        assert_eq!(plans[1].world_matrices.len(), 1);
+        assert_translation(&plans[1].world_matrices[0], [0.0, 0.0, 3.0]);
     }
 }

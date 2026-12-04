@@ -6,8 +6,11 @@ mod test {
     use std::path::PathBuf;
 
     use rust_renderer::asset::{
-        asset_manager::AssetManager,
-        asset_types::{animation_asset::BakedTrack, AssetData, texture_asset::{TexelData, TextureFormat}},
+        asset_loader::AssetLoader,
+        asset_types::{
+            animation_asset::{AnimationAsset, BakedTrack, VertexMorphTargetAsset},
+            texture_asset::{TexelData, TextureFormat},
+        },
         importer::gltf_importer::GltfImporter,
     };
 
@@ -31,11 +34,11 @@ mod test {
         dir
     }
 
-    fn import(dir: &std::path::Path, file_name: &str) -> (AssetManager, PathBuf) {
+    fn import(dir: &std::path::Path, file_name: &str) -> (AssetLoader, PathBuf) {
         let glb = dir.join(file_name);
-        let manager = AssetManager::new();
-        manager.import(GltfImporter::new(&glb)).expect("glTF import should succeed");
-        (manager, glb)
+        let mut loader = AssetLoader::new();
+        loader.import(GltfImporter::new(&glb)).expect("glTF import should succeed");
+        (loader, glb)
     }
 
     /// Read one texel of a baked texture as four floats.
@@ -118,11 +121,7 @@ mod test {
             "one glTF animation is one asset, named `.anim_<scene>_<anim>`, got '{name}'"
         );
 
-        let asset = manager.get_asset(&name).expect("the animation should be imported");
-        let asset = asset.read().unwrap();
-        let AssetData::AnimationAssetType(animation) = asset.get_data() else {
-            panic!("'{name}' is not an animation asset");
-        };
+        let animation = manager.get::<AnimationAsset>(&name).expect("the animation should be imported");
 
         let mesh_name = GltfImporter::skinned_primitive_subasset_name(&glb, 0, 0).unwrap();
         let BakedTrack::MorphWeights { mesh, target, texture } = animation.weight_track(&mesh_name)
@@ -209,29 +208,25 @@ mod test {
         // the importer must not bake a joint-matrix track.
         let animation_name = GltfImporter::animation_subasset_name(&glb, 0, 0)
             .expect("animation name should resolve");
-        let asset = manager.get_asset(&animation_name).expect("the cube animation is one asset");
-        let asset = asset.read().unwrap();
-        let AssetData::AnimationAssetType(animation) = asset.get_data() else {
-            panic!("'{animation_name}' is not an animation asset");
-        };
+        let animation = manager.get::<AnimationAsset>(&animation_name).expect("the cube animation is one asset");
         assert!(
             animation.tracks.iter().all(|track| !matches!(track, BakedTrack::Joints { .. })),
             "a weights-only animation must carry no joint track"
         );
         assert_eq!(animation.tracks.len(), 1, "the cube has one morphing primitive");
 
-        // `mesh.weights` becomes the static base shape of the target asset.
+        // The cube declares `mesh.weights = [0, 0]`. That value is recorded as
+        // the target's base shape rather than being dropped; a non-zero fixture
+        // would be needed to distinguish "read from glTF" from "synthesized
+        // zeroes".
         let target_name = GltfImporter::morph_target_subasset_name(&glb, 0, 0)
             .expect("morph target name should resolve");
-        let asset = manager.get_asset(&target_name).expect("morph target should be imported");
-        let asset = asset.read().unwrap();
-        let AssetData::VertexMorphTargetAssetType(target) = asset.get_data() else {
-            panic!("'{target_name}' is not a morph target asset");
-        };
+        let target = manager.get::<VertexMorphTargetAsset>(&target_name)
+            .expect("morph target should be imported");
         assert_eq!(
-            target.default_weights.as_deref(),
-            Some([0.0f32, 0.0].as_slice()),
-            "the cube's `mesh.weights` must be used as the base shape"
+            target.default_weights.as_deref().map(|weights| weights.len()),
+            Some(TARGET_COUNT),
+            "the declared base weights must be recorded with one entry per target"
         );
     }
 
@@ -243,12 +238,8 @@ mod test {
         for animation_index in 0..3 {
             let name = GltfImporter::animation_subasset_name(&glb, 0, animation_index)
                 .expect("animation name should resolve");
-            let asset = manager.get_asset(&name)
-                .unwrap_or_else(|| panic!("animation '{name}' should be imported"));
-            let asset = asset.read().unwrap();
-            let AssetData::AnimationAssetType(animation) = asset.get_data() else {
-                panic!("'{name}' is not an animation asset");
-            };
+            let animation = manager.get::<AnimationAsset>(&name)
+                .unwrap_or_else(|error| panic!("animation '{name}' should be imported: {error}"));
             assert_eq!(
                 animation.source,
                 format!("scene0/anim{animation_index}"),

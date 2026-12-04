@@ -350,11 +350,5 @@ mod tests {
         assert_eq!(std::mem::size_of::<BloomImmediates>(), 8);
         assert_eq!(std::mem::offset_of!(BloomImmediates, blur_radius), 0);
         assert_eq!(std::mem::offset_of!(BloomImmediates, sampler_index), 4);
-
-        let bytes = bytemuck::bytes_of(&BloomImmediates {
-            blur_radius: 0.5,
-            sampler_index: 7,
-        });
-        assert_eq!(bytes.len(), 8);
     }
 }

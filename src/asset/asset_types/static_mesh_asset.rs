@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use crate::asset::{asset_types::ConcreteAssetType, importer::vertex_reconditioner::{NormalRecalculator, TangentRecalculator, VertexColorApplyScale, VertexReconditionable}};
+use crate::asset::importer::vertex_reconditioner::{NormalRecalculator, TangentRecalculator, VertexColorApplyScale, VertexReconditionable};
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct StaticMeshMaterial {
     pub diffuse_texture_name: Option<String>,
     pub normal_texture_name: Option<String>,
@@ -16,7 +16,10 @@ pub struct StaticMeshMaterial {
 /// mesh's vertex streams descriptor, which the renderer derives at upload time
 /// (`renderer::pipeline::vertex_streams`); absent columns are filled with
 /// zero-stride dummy buffers carrying their default values at draw time.
-#[derive(Serialize, Deserialize, Debug)]
+///
+/// The schema version lives in the asset-type table
+/// ([`crate::asset::asset_types::ConcreteAssetType`]).
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct StaticMeshAsset {
     /// Object-space vertex positions. Always present.
     pub position : Vec<[f32; 3]>,
@@ -36,12 +39,6 @@ pub struct StaticMeshAsset {
     pub material : StaticMeshMaterial,
     pub vertex_draw_count : u32,
     pub vertex_color_scale: [f32; 4]
-}
-
-impl ConcreteAssetType for StaticMeshAsset {
-    /// 2: one column per attribute replaces the interleaved `vp`/`va` pair.
-    /// 3: remove the `VertexBufferPosition` wrapper struct.
-    const SCHEMA_VERSION: u32 = 3;
 }
 
 impl StaticMeshAsset {

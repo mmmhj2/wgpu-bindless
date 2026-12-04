@@ -4,12 +4,12 @@ mod test {
     use std::sync::{Mutex, MutexGuard};
 
     use rust_renderer::asset::{
-        asset_manager::AssetManager,
-        asset_types::{Asset, AssetKind, AssetMetadata},
+        asset_loader::AssetLoader,
+        asset_types::{Asset, AssetKind, AssetMetadata, scene_asset::SceneAsset, texture_asset::TextureAsset},
         importer::{
-            AssetImporter,
+            AssetImporter, ColorSpace,
             gltf_importer::GltfImporter,
-            image_file_importer::{ColorSpace, ImageFileImporter},
+            image_file_importer::ImageFileImporter,
         },
         provenance::{AssetTypeStamp, ImportProvenance, SourceFingerprint},
     };
@@ -31,16 +31,14 @@ mod test {
     fn imported_assets_are_persisted_as_zip_containers_with_provenance() {
         let _guard = resource_lock();
 
-        let manager = AssetManager::new();
-        manager.import(GltfImporter::new(GLTF_PATH)).expect("import should succeed");
+        let mut loader = AssetLoader::new();
+        loader.import(GltfImporter::new(GLTF_PATH)).expect("import should succeed");
 
         let (name, path, provenance) = {
-            let database = manager.get_database();
-            let (name, arc) = database.iter().next().expect("at least one asset should be imported");
-            let asset = arc.read().expect("failed to read imported asset");
-            let path = asset.get_asset_file_path().expect("imported assets have a file path").to_path_buf();
-            let provenance = asset.metadata().provenance.clone().expect("import should stamp provenance");
-            (name.clone(), path, provenance)
+            let scene = loader.iter::<SceneAsset>().next().expect("at least one asset should be imported");
+            let path = scene.path().expect("imported assets have a file path").to_path_buf();
+            let provenance = scene.metadata().provenance.clone().expect("import should stamp provenance");
+            (scene.name().to_string(), path, provenance)
         };
 
         assert!(path.exists(), "asset container should exist on disk: {}", path.display());
@@ -71,12 +69,11 @@ mod test {
     fn image_importer_records_its_own_identity() {
         let _guard = resource_lock();
 
-        let manager = AssetManager::new();
-        manager.import(ImageFileImporter::new(IMAGE_PATH, ColorSpace::Srgb)).expect("import should succeed");
+        let mut loader = AssetLoader::new();
+        loader.import(ImageFileImporter::new(IMAGE_PATH, ColorSpace::Srgb)).expect("import should succeed");
 
-        let database = manager.get_database();
-        let asset = database.values().next().expect("one texture asset should be imported").read().unwrap();
-        let provenance = asset.metadata().provenance.clone().expect("import should stamp provenance");
+        let texture = loader.iter::<TextureAsset>().next().expect("one texture asset should be imported");
+        let provenance = texture.metadata().provenance.clone().expect("import should stamp provenance");
 
         assert_eq!(provenance.importer_id, ImageFileImporter::IMPORTER_ID);
         assert_eq!(provenance.importer_version, ImageFileImporter::IMPORTER_VERSION);
@@ -90,15 +87,14 @@ mod test {
     fn gltf_provenance_stamps_all_produced_asset_types() {
         let _guard = resource_lock();
 
-        let manager = AssetManager::new();
-        manager.import(GltfImporter::new(GLTF_PATH)).expect("import should succeed");
+        let mut loader = AssetLoader::new();
+        loader.import(GltfImporter::new(GLTF_PATH)).expect("import should succeed");
 
-        let database = manager.get_database();
-        let provenance = database.values().next().expect("assets should be imported")
-            .read().unwrap().metadata().provenance.clone().expect("provenance should be stamped");
+        let scene = loader.iter::<SceneAsset>().next().expect("assets should be imported");
+        let provenance = scene.metadata().provenance.clone().expect("provenance should be stamped");
 
         let mut kinds: Vec<AssetKind> = provenance.asset_types.iter().map(|s| s.kind).collect();
-        kinds.sort_by_key(|kind| *kind as u32);
+        kinds.sort();
         assert_eq!(kinds, vec![AssetKind::StaticMesh, AssetKind::Texture, AssetKind::Scene]);
 
         for stamp in &provenance.asset_types {

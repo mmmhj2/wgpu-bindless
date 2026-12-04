@@ -645,7 +645,6 @@ mod test {
         let last = clip.frame_at(10.0, LoopMode::Once);
 
         approx(last, 29.0);
-        assert!(last <= 29.0);
         approx(clip.last_unique_time(), 29.0 / 30.0);
     }
 

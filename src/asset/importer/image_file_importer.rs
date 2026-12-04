@@ -1,23 +1,13 @@
-use std::{num::NonZero, path::{Path, PathBuf}, sync::Arc};
+use std::{num::NonZero, path::{Path, PathBuf}};
 
 use crate::asset::{
     asset_types::{
-        Asset, AssetData::TextureAssetType, AssetMetadata,
+        Asset, AssetMetadata,
         texture_asset::{TexelData, TextureAsset, TextureDimension, TextureFormat},
     },
     error::ImportError,
-    importer::AssetImporter,
+    importer::{AssetImporter, ColorSpace},
 };
-
-/// How the texel data of an imported image should be interpreted by the GPU.
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
-pub enum ColorSpace {
-    Linear,
-    /// Gamma-corrected sRGB color space.
-    /// Only used if the texel is 8-bit per channel, otherwise the texel is 
-    /// always treated as linear.
-    Srgb,
-}
 
 /// Errors produced while importing one or more image files.
 #[derive(Debug, thiserror::Error)]
@@ -120,18 +110,15 @@ fn asset_name_from_path(path: &Path) -> Result<String, ImageImportError> {
 }
 
 fn insert_texture_asset(
-    context: &super::ImporterContext,
+    context: &mut super::ImporterContext,
     asset_name: String,
     asset_file_path: Box<Path>,
     texture: TextureAsset,
 ) {
-    let asset = Arc::new(Asset::new(
-        AssetMetadata::new(asset_name.clone(), Some(asset_file_path)),
-        TextureAssetType(texture),
-    ).into());
-    context.asset_batch.write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(asset_name, asset);
+    context.queue(Asset::new(
+        AssetMetadata::new(asset_name, Some(asset_file_path)),
+        texture,
+    ));
 }
 
 /// Import a single image file into a `TextureAsset`.
@@ -150,7 +137,7 @@ impl AssetImporter for ImageFileImporter {
     const IMPORTER_ID: &'static str = "image_file";
     const IMPORTER_VERSION: u32 = 2;
 
-    fn import(self, context: &super::ImporterContext) -> Result<(), ImportError> {
+    fn import(self, context: &mut super::ImporterContext) -> Result<(), ImportError> {
         context.record_source(&self.source);
         let image = decode_image(&self.source, self.color_space)?;
         let asset_name = asset_name_from_path(&self.source)?;
@@ -200,7 +187,7 @@ impl AssetImporter for ImageArrayImporter {
     const IMPORTER_ID: &'static str = "image_array";
     const IMPORTER_VERSION: u32 = 2;
 
-    fn import(self, context: &super::ImporterContext) -> Result<(), ImportError> {
+    fn import(self, context: &mut super::ImporterContext) -> Result<(), ImportError> {
         if self.sources.is_empty() {
             return Err(Box::new(ImageImportError::EmptyArray));
         }

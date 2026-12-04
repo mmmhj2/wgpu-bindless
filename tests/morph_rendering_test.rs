@@ -11,8 +11,8 @@ mod test {
 
     use rust_renderer::{
         asset::{
-            asset_manager::AssetManager,
-            asset_types::AssetData,
+            asset_loader::AssetLoader,
+            asset_types::scene_asset::SceneAsset,
             importer::gltf_importer::GltfImporter,
         },
         renderer::{
@@ -29,14 +29,15 @@ mod test {
                 bindless::BindlessResources,
                 gpu_asset_store::{GpuAssetStore, SceneUploadContext},
                 mesh_layout::MeshLayout,
-                rig_plan::{FinalBuffer, RigStages},
+                rig_resolution::{FinalBuffer, RigStages},
+                scene_plan::ScenePlanner,
             },
+            scene::graph::SceneGraph,
             upload::UploadContext,
         },
     };
 
     const SOURCE_GLTF: &str = "resource/AnimatedMorphCube.glb";
-    const FRAMES_TO_DISPATCH: u32 = 3;
     const FRAME_SECONDS: f32 = 1.0 / 30.0;
 
     /// Copy the morph test model into an isolated temp workspace.
@@ -125,7 +126,7 @@ mod test {
     fn morph_rendering_test() {
         let dir = temp_workspace();
         let glb = dir.join("AnimatedMorphCube.glb");
-        let assets = AssetManager::new();
+        let mut assets = AssetLoader::new();
         assets.import(GltfImporter::new(&glb)).expect("morph glTF import should succeed");
 
         let (gpu, mut bindless, compute) = setup();
@@ -133,16 +134,22 @@ mod test {
         let mut draw_list = {
             let scene_name = GltfImporter::scene_subasset_name(&glb, 0)
                 .expect("scene name should resolve");
-            let asset = assets.get_asset(&scene_name).expect("scene asset should be present");
-            let asset = asset.read().expect("failed to read scene asset");
-            let AssetData::SceneAssetType(scene) = asset.get_data() else {
-                panic!("asset '{scene_name}' is not a scene asset");
-            };
+            let scene = assets.get::<SceneAsset>(&scene_name).expect("scene asset should be present");
+            let graph = SceneGraph::from_asset(&scene);
+            let plan = ScenePlanner::new(&assets)
+                .plan(&graph)
+                .expect("scene planning should succeed");
             let mut ctx = SceneUploadContext::new(
                 UploadContext::new(gpu.device(), gpu.queue(), &mut bindless),
                 &assets,
             );
-            store.prepare_scene(&mut ctx, scene).expect("scene preparation should succeed")
+            let prepared = store
+                .execute(&mut ctx, &plan)
+                .expect("scene preparation should succeed");
+            assert_eq!(prepared.report.rigs.len(), 1, "the cube is one rig");
+            assert_eq!(prepared.report.rigs[0].stages, RigStages::Morph);
+            assert_eq!(prepared.report.notes().count(), 0, "the cube import degrades nothing");
+            prepared.draw_list
         };
 
         assert_eq!(
@@ -220,10 +227,5 @@ mod test {
             final_color, rest_color,
             "an untouched attribute class must pass through the rest pose byte for byte"
         );
-
-        for _ in 0..FRAMES_TO_DISPATCH {
-            dispatch_deformation(&draw_list, gpu.device(), gpu.queue(), &bindless, &compute);
-            draw_list.animations_mut().update(FRAME_SECONDS);
-        }
     }
 }

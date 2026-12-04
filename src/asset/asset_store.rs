@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::asset::{
     error::AssetIoError, importer::{
-        AssetImporter, gltf_importer::GltfImporter, image_file_importer::{ColorSpace, ImageArrayImporter, ImageFileImporter},
+        AssetImporter, ColorSpace, gltf_importer::GltfImporter, image_file_importer::{ImageArrayImporter, ImageFileImporter},
     },
 };
 

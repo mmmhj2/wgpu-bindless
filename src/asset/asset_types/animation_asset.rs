@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::asset::asset_types::{ConcreteAssetType, texture_asset::TextureAsset};
+use crate::asset::asset_types::texture_asset::TextureAsset;
 
 /// One baked track of an animation.
 ///
@@ -86,17 +86,35 @@ impl AnimationAsset {
     }
 }
 
-impl ConcreteAssetType for AnimationAsset {
-    /// 1: initial. Replaces the split skeletal and morph-weight animation assets,
-    ///    so both tracks of one glTF animation share one clock.
-    const SCHEMA_VERSION: u32 = 1;
-}
-
-/// Upper bound on morph targets per mesh primitive, matching the glTF limit.
+/// Upper bound on morph targets per mesh primitive.
 ///
 /// The GPU layout reserves this many mask slots, so raising it changes the
 /// layout word count.
 pub const MAX_MORPH_TARGETS: usize = 8;
+
+/// Height of every baked track texture for `frames` unique frames.
+///
+/// The baker appends one extra row repeating frame 0, so the shader can
+/// interpolate from the last unique frame back to the start of the next loop
+/// without a modulo.
+pub const fn baked_texture_height(frames: u32) -> u32 {
+    frames + 1
+}
+
+/// Width of a baked joint-matrix texture: four texels per joint.
+///
+/// Each joint owns four consecutive texels holding the four columns of its
+/// object-space skinning matrix.
+pub const fn joint_texture_width(joint_count: usize) -> u32 {
+    (joint_count * 4) as u32
+}
+
+/// Width of a baked morph-weight texture: four weights per texel, at least one.
+pub const fn weight_texture_width(channel_count: usize) -> u32 {
+    let texels = channel_count.div_ceil(4);
+    let texels = if texels > 1 { texels } else { 1 };
+    texels as u32
+}
 
 /// One glTF morph target.
 ///
@@ -173,6 +191,21 @@ pub struct VertexMorphTargetAsset {
     pub default_weights: Option<Vec<f32>>,
 }
 
-impl ConcreteAssetType for VertexMorphTargetAsset {
-    const SCHEMA_VERSION: u32 = 1;
+impl VertexMorphTargetAsset {
+    /// Number of morph channels this target provides, if it is uploadable.
+    ///
+    /// `None` when the target count is outside `1..=`[`MAX_MORPH_TARGETS`]. Both
+    /// the GPU upload and the rig resolver use this single check.
+    pub fn channel_count(&self) -> Option<u32> {
+        let count = self.targets.len();
+        (1..=MAX_MORPH_TARGETS).contains(&count).then_some(count as u32)
+    }
+
+    /// The static base weights, or `None` when absent or all zero.
+    pub fn effective_base_weights(&self) -> Option<&[f32]> {
+        self.default_weights
+            .as_deref()
+            .filter(|weights| weights.iter().any(|weight| *weight != 0.0))
+    }
 }
+

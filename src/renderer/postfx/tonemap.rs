@@ -241,8 +241,5 @@ mod tests {
     fn tonemap_immediates_match_wgsl_layout() {
         assert_eq!(std::mem::size_of::<TonemapImmediates>(), 4);
         assert_eq!(std::mem::offset_of!(TonemapImmediates, sampler_index), 0);
-
-        let bytes = bytemuck::bytes_of(&TonemapImmediates { sampler_index: 7 });
-        assert_eq!(bytes.len(), 4);
     }
 }

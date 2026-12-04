@@ -6,8 +6,12 @@ mod test {
     use std::path::PathBuf;
 
     use rust_renderer::asset::{
-        asset_manager::AssetManager,
-        asset_types::AssetData,
+        asset_loader::AssetLoader,
+        asset_types::{
+            animation_asset::VertexMorphTargetAsset,
+            deformable_mesh_asset::DeformableMeshAsset,
+            scene_asset::SceneAsset,
+        },
         importer::gltf_importer::GltfImporter,
     };
 
@@ -32,11 +36,11 @@ mod test {
         dir
     }
 
-    fn import(dir: &std::path::Path) -> (AssetManager, PathBuf) {
+    fn import(dir: &std::path::Path) -> (AssetLoader, PathBuf) {
         let glb = dir.join("AnimatedMorphCube.glb");
-        let manager = AssetManager::new();
-        manager.import(GltfImporter::new(&glb)).expect("morph glTF import should succeed");
-        (manager, glb)
+        let mut loader = AssetLoader::new();
+        loader.import(GltfImporter::new(&glb)).expect("morph glTF import should succeed");
+        (loader, glb)
     }
 
     #[test]
@@ -51,11 +55,9 @@ mod test {
             "morph targets must follow the `.morphtgt_<mesh>_<prim>` naming, got '{target_name}'"
         );
 
-        let asset = manager.get_asset(&target_name).expect("morph target should be imported");
-        let asset = asset.read().unwrap();
-        let AssetData::VertexMorphTargetAssetType(target) = asset.get_data() else {
-            panic!("'{target_name}' is not a morph target asset");
-        };
+        let asset = manager.get::<VertexMorphTargetAsset>(&target_name)
+            .expect("morph target should be imported");
+        let target = &*asset;
 
         assert_eq!(target.targets.len(), TARGET_COUNT, "the cube defines two morph targets");
 
@@ -109,11 +111,9 @@ mod test {
         let target_name = GltfImporter::morph_target_subasset_name(&glb, 0, 0)
             .expect("morph target name should resolve");
 
-        let asset = manager.get_asset(&skinned_name).expect("deformable primitive should be imported");
-        let asset = asset.read().unwrap();
-        let AssetData::SkinnedMeshAssetType(mesh) = asset.get_data() else {
-            panic!("'{skinned_name}' is not a deformable mesh asset");
-        };
+        let asset = manager.get::<DeformableMeshAsset>(&skinned_name)
+            .expect("deformable primitive should be imported");
+        let mesh = &*asset;
 
         assert_eq!(mesh.skin, None, "the cube has no skin, so the asset must not claim one");
         assert_eq!(
@@ -136,7 +136,7 @@ mod test {
         // The primitive is only ever referenced through its deformable asset, so
         // a static variant would be an orphan.
         assert!(
-            manager.get_asset("AnimatedMorphCube.glb.prim_0_0").is_none(),
+            !manager.contains("AnimatedMorphCube.glb.prim_0_0"),
             "a morph-only primitive must not produce a static primitive asset"
         );
     }
@@ -151,11 +151,7 @@ mod test {
         let scene_name = GltfImporter::scene_subasset_name(&glb, 0)
             .expect("scene name should resolve");
 
-        let asset = manager.get_asset(&scene_name).expect("scene should be imported");
-        let asset = asset.read().unwrap();
-        let AssetData::SceneAssetType(scene) = asset.get_data() else {
-            panic!("'{scene_name}' is not a scene asset");
-        };
+        let scene = manager.get::<SceneAsset>(&scene_name).expect("scene should be imported");
 
         let node = scene.nodes.iter()
             .find(|node| node.name.as_deref() == Some("AnimatedMorphCube"))
@@ -172,19 +168,16 @@ mod test {
         let dir = temp_workspace("roundtrip");
         import(&dir);
 
-        // A fresh manager can only succeed if the new asset kind serializes.
-        let loader = AssetManager::new();
+        // A fresh loader can only succeed if the new asset kind serializes.
+        let mut loader = AssetLoader::new();
         let report = loader.load_directory(&dir);
         assert_eq!(report.failed, 0, "every persisted asset should deserialize");
 
         let glb = dir.join("AnimatedMorphCube.glb");
         let target_name = GltfImporter::morph_target_subasset_name(&glb, 0, 0)
             .expect("morph target name should resolve");
-        let asset = loader.get_asset(&target_name).expect("morph target should load from disk");
-        let asset = asset.read().unwrap();
-        let AssetData::VertexMorphTargetAssetType(target) = asset.get_data() else {
-            panic!("'{target_name}' is not a morph target asset");
-        };
+        let target = loader.get::<VertexMorphTargetAsset>(&target_name)
+            .expect("morph target should load from disk");
         assert_eq!(target.targets.len(), TARGET_COUNT);
         assert_eq!(
             target.targets[0].position.as_ref().map(Vec::len),

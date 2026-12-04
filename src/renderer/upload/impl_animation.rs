@@ -4,7 +4,9 @@ use bytemuck::Zeroable;
 
 use crate::{
     asset::asset_types::{
-        animation_asset::{MorphTarget, VertexMorphTargetAsset, MAX_MORPH_TARGETS},
+        animation_asset::{
+            MorphTarget, VertexMorphTargetAsset, MAX_MORPH_TARGETS, weight_texture_width,
+        },
         texture_asset::{Sampler, TexelData, TextureAsset, TextureDimension, TextureFormat},
     },
     renderer::{
@@ -69,15 +71,11 @@ impl GpuAssetType for VertexMorphTargetAsset {
         name: &str,
         ctx: &mut UploadContext<'_>,
     ) -> Result<Self::GpuObjectType, UploadError> {
-        let channel_count = self.targets.len();
-        if !(1..=MAX_MORPH_TARGETS).contains(&channel_count) {
-            return Err(UploadError::MorphTargetCount {
-                name: name.to_string(),
-                count: channel_count,
-                max: MAX_MORPH_TARGETS,
-            });
-        }
-        let channel_count = channel_count as u32;
+        let channel_count = self.channel_count().ok_or_else(|| UploadError::MorphTargetCount {
+            name: name.to_string(),
+            count: self.targets.len(),
+            max: MAX_MORPH_TARGETS,
+        })?;
 
         // `[0]` channel count, `[1..9]` masks, `[9..49]` offsets.
         let mut layout = MorphLayout::zeroed();
@@ -126,8 +124,7 @@ impl GpuAssetType for VertexMorphTargetAsset {
             deltas.as_slice(),
         )?;
 
-        let base_weights = self.default_weights.as_deref()
-            .filter(|weights| weights.iter().any(|weight| *weight != 0.0));
+        let base_weights = self.effective_base_weights();
         let base_weights = match base_weights {
             Some(weights) => {
                 let texture = base_weight_texture(weights, channel_count as usize);
@@ -153,7 +150,7 @@ impl GpuAssetType for VertexMorphTargetAsset {
 /// Weights of up to four targets share a texel, exactly like the baked weight
 /// textures, so the morph shader can sample the base at `frame = 0`.
 fn base_weight_texture(weights: &[f32], channel_count: usize) -> TextureAsset {
-    let width = channel_count.div_ceil(4).max(1) as u32;
+    let width = weight_texture_width(channel_count);
     let mut texels = Vec::with_capacity(width as usize * 8);
     for x in 0..width as usize {
         for channel in 0..4usize {

@@ -1,11 +1,10 @@
 #[cfg(test)]
 mod test {
-    use std::path::PathBuf;
     use std::sync::{Mutex, MutexGuard};
     use rust_renderer::asset::{
-        asset_manager::AssetManager,
-        asset_types::{Asset, AssetData, texture_asset::{TexelData, TextureDimension, TextureFormat}},
-        importer::{gltf_importer::GltfImporter, image_file_importer::{ColorSpace, ImageArrayImporter, ImageFileImporter}}
+        asset_loader::AssetLoader,
+        asset_types::{Asset, scene_asset::SceneAsset, static_mesh_asset::StaticMeshAsset, texture_asset::{TexelData, TextureAsset, TextureDimension, TextureFormat}},
+        importer::{ColorSpace, gltf_importer::GltfImporter, image_file_importer::{ImageArrayImporter, ImageFileImporter}}
     };
 
     /// Prevent concurrent write on resources.
@@ -17,93 +16,126 @@ mod test {
     }
 
     #[test]
-    fn import_gltf_test() {
-        let _guard = resource_lock();
-
-        let test_filename: PathBuf;
-        {
-            let asset_manager = AssetManager::new();
-            asset_manager.import(GltfImporter::new("resource/test_two_cubes.glb")).expect("import should succeed");
-            asset_manager.save_to_disk().unwrap();
-            {
-                let db = asset_manager.get_database();
-                let a = db.iter().next().expect("some asset should present");
-                test_filename = a.1.as_ref().read().unwrap().get_asset_file_path().expect("asset path should present").into();
-            }
-        }
-
-        Asset::load_from_disk(&test_filename).unwrap();
-    }
-
-    #[test]
     fn import_gltf_scene_test() {
         let _guard = resource_lock();
 
         let gltf_path = std::path::Path::new("resource/test_two_cubes.glb");
-        let asset_manager = AssetManager::new();
-        asset_manager.import(GltfImporter::new(gltf_path)).expect("import should succeed");
+        let mut loader = AssetLoader::new();
+        loader.import(GltfImporter::new(gltf_path)).expect("import should succeed");
 
         let scene_name = GltfImporter::scene_subasset_name(gltf_path, 0).expect("scene name should resolve");
-        let asset = asset_manager.get_asset(&scene_name).expect("scene asset should be present");
-        let asset = asset.read().unwrap();
-        match asset.get_data() {
-            AssetData::SceneAssetType(scene) => {
-                // The test scene has two root nodes, each with one primitive.
-                assert_eq!(scene.nodes.len(), 2, "scene asset should preserve both glTF nodes.");
-                assert_eq!(scene.roots.len(), 2, "both test nodes are scene roots.");
-                assert!(
-                    scene.nodes.iter().all(|node| !node.mesh_subasset_names.is_empty()),
-                    "every test node should reference a mesh primitive."
-                );
-                for root in &scene.roots {
-                    assert!((*root as usize) < scene.nodes.len(), "scene roots must index into nodes.");
-                }
-                for node in &scene.nodes {
-                    for child in &node.children {
-                        assert!((*child as usize) < scene.nodes.len(), "scene children must index into nodes.");
-                    }
-                }
+        let scene = loader.get::<SceneAsset>(&scene_name).expect("scene asset should be present");
 
-                // Local transforms are preserved instead of being baked into a world matrix.
-                let translated = scene.nodes.iter()
-                    .find(|node| node.name.as_deref() == Some("cube_textured"))
-                    .expect("cube_textured node should be present.");
+        // The test scene has two root nodes, each with one primitive.
+        assert_eq!(scene.nodes.len(), 2, "scene asset should preserve both glTF nodes.");
+        assert_eq!(scene.roots.len(), 2, "both test nodes are scene roots.");
+        assert!(
+            scene.nodes.iter().all(|node| !node.mesh_subasset_names.is_empty()),
+            "every test node should reference a mesh primitive."
+        );
+        for root in &scene.roots {
+            assert!((*root as usize) < scene.nodes.len(), "scene roots must index into nodes.");
+        }
+        for node in &scene.nodes {
+            for child in &node.children {
+                assert!((*child as usize) < scene.nodes.len(), "scene children must index into nodes.");
+            }
+        }
+
+        // Local transforms are preserved instead of being baked into a world matrix.
+        let translated = scene.nodes.iter()
+            .find(|node| node.name.as_deref() == Some("cube_textured"))
+            .expect("cube_textured node should be present.");
+        assert!(
+            (translated.local_matrix[3][1] - 3.1607275).abs() < 1e-5,
+            "cube_textured should keep its local Y translation."
+        );
+
+        // Every imported primitive must keep its vertex streams and indices in
+        // step, independent of the fixture's exact vertex count.
+        let mut primitives = 0;
+        for mesh in loader.iter::<StaticMeshAsset>() {
+            primitives += 1;
+            // Every present column carries one entry per position; which columns
+            // exist decides the mesh's vertex streams descriptor.
+            for (label, column) in [
+                ("color", mesh.color.as_ref().map(Vec::len)),
+                ("normal", mesh.normal.as_ref().map(Vec::len)),
+                ("tangent", mesh.tangent.as_ref().map(Vec::len)),
+                ("uv0", mesh.uv0.as_ref().map(Vec::len)),
+            ] {
+                if let Some(len) = column {
+                    assert_eq!(
+                        len,
+                        mesh.position.len(),
+                        "the {label} column must match the position count"
+                    );
+                }
+            }
+            assert!(mesh.vertex_draw_count > 0, "an imported primitive must be drawable");
+            if let Some(indices) = mesh.vi.as_ref() {
+                assert_eq!(indices.len() % 3, 0, "indices must form whole triangles");
                 assert!(
-                    (translated.local_matrix[3][1] - 3.1607275).abs() < 1e-5,
-                    "cube_textured should keep its local Y translation."
+                    indices.iter().all(|index| (*index as usize) < mesh.position.len()),
+                    "indices must stay inside the vertex buffer"
                 );
             }
-            _ => panic!("expected a scene asset, got another asset kind."),
+
+            // Every material slot the plan wrote into the mesh must resolve to a
+            // texture the same import produced. This is what keeps the
+            // color-space-scoped texture names (`.tex_` / `.texl_`) in sync with
+            // the material bindings.
+            for name in [
+                mesh.material.diffuse_texture_name.as_deref(),
+                mesh.material.normal_texture_name.as_deref(),
+                mesh.material.mrao_texture_name.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                assert!(
+                    loader.get::<TextureAsset>(name).is_ok(),
+                    "material texture '{name}' should be imported"
+                );
+            }
         }
+        assert_eq!(primitives, 2, "each cube node references one imported primitive");
     }
 
     #[test]
     fn import_single_image_test() {
         let _guard = resource_lock();
 
-        let test_filename: PathBuf;
-        {
-            let asset_manager = AssetManager::new();
-            asset_manager.import(ImageFileImporter::new("resource/skybox/back.jpg", ColorSpace::Srgb)).expect("import should succeed");
-            asset_manager.save_to_disk().unwrap();
-            {
-                let db = asset_manager.get_database();
-                let a = db.iter().next().expect("some asset should present");
-                test_filename = a.1.as_ref().read().unwrap().get_asset_file_path().expect("asset path should present").into();
-            }
-        }
+        let texture = {
+            let mut loader = AssetLoader::new();
+            loader.import(ImageFileImporter::new("resource/skybox/back.jpg", ColorSpace::Srgb)).expect("import should succeed");
+            let texture = loader.iter::<TextureAsset>()
+                .next()
+                .expect("some texture should be imported");
+            assert_eq!(texture.format, TextureFormat::Rgba8Srgb, "sRGB JPEGs import as RGBA8 sRGB");
+            assert!(matches!(texture.dimension, TextureDimension::D2));
+            assert_eq!(texture.depth_or_array_slice, None, "a single image is not an array slice");
+            let (width, height) = (texture.width.get(), texture.height.expect("a 2D texture needs a height").get());
+            let texels = match &texture.texels {
+                TexelData::Plain(texels) => texels,
+                TexelData::Mipmapped(_) => panic!("the image importer writes plain texel data"),
+            };
+            assert_eq!(texels.len(), (width * height * 4) as usize, "RGBA8 texels for every pixel");
 
-        Asset::load_from_disk(&test_filename).unwrap();
+            texture.path().expect("asset path should present").to_path_buf()
+        };
+
+        Asset::load_from_disk(&texture).unwrap();
     }
 
     #[test]
     fn import_image_array_test() {
         let _guard = resource_lock();
 
-        let test_filename: PathBuf;
-        {
-            let asset_manager = AssetManager::new();
-            asset_manager.import(ImageArrayImporter::new(
+        let slices = 6;
+        let texture = {
+            let mut loader = AssetLoader::new();
+            loader.import(ImageArrayImporter::new(
                 Some(String::from("skybox")),
                 [
                     "resource/skybox/right.jpg",
@@ -115,63 +147,28 @@ mod test {
                 ],
                 ColorSpace::Srgb
             )).expect("import should succeed");
-            asset_manager.save_to_disk().unwrap();
-            {
-                let db = asset_manager.get_database();
-                let a = db.iter().next().expect("some asset should present");
-                test_filename = a.1.as_ref().read().unwrap().get_asset_file_path().expect("asset path should present").into();
-            }
-        }
+            let texture = loader.iter::<TextureAsset>()
+                .next()
+                .expect("some texture should be imported");
+            assert_eq!(
+                texture.depth_or_array_slice.map(|slices| slices.get()),
+                Some(slices),
+                "one slice per cube face"
+            );
+            let (width, height) = (texture.width.get(), texture.height.expect("a 2D texture needs a height").get());
+            let texels = match &texture.texels {
+                TexelData::Plain(texels) => texels,
+                TexelData::Mipmapped(_) => panic!("the image importer writes plain texel data"),
+            };
+            assert_eq!(
+                texels.len(),
+                (width * height * 4 * slices) as usize,
+                "every slice carries RGBA8 texels"
+            );
 
-        Asset::load_from_disk(&test_filename).unwrap();
-    }
+            texture.path().expect("asset path should present").to_path_buf()
+        };
 
-    #[test]
-    fn import_gltf_color_texture_test() {
-        let (document, _buffers, images) = gltf::import("resource/test_two_cubes.glb").expect("Failed to import GLB file.");
-
-        let mesh = document.meshes()
-            .find(|x| x.name().unwrap_or_default() == "cube_textured")
-            .expect("Cannot find cube_textured.");
-        let primitive = mesh.primitives().next().expect("cube_textured has no primitives.");
-        let material = primitive.material();
-
-        let texture = material.pbr_metallic_roughness()
-            .base_color_texture().expect("cube_textured has no base color texture.").texture();
-        let asset = GltfImporter::import_from_gltf_texture(&texture, &images, true).expect("Texture import unsuccessful.");
-
-        assert_eq!(asset.format, TextureFormat::Rgba8Srgb);
-        assert_eq!(asset.width.get(), 32);
-        assert_eq!(asset.height.map(|h| h.get()), Some(32));
-        assert!(matches!(asset.dimension, TextureDimension::D2));
-    }
-
-    #[test]
-    fn import_gltf_normal_texture_test() {
-        let (document, _buffers, images) = gltf::import("resource/test_two_cubes.glb").expect("Failed to import GLB file.");
-
-        let mesh = document.meshes()
-            .find(|x| x.name().unwrap_or_default() == "cube_textured")
-            .expect("Cannot find cube_textured.");
-        let primitive = mesh.primitives().next().expect("cube_textured has no primitives.");
-        let material = primitive.material();
-
-        let texture = material.normal_texture().expect("cube_textured has no normal map texture.").texture();
-        let asset = GltfImporter::import_from_gltf_texture(&texture, &images, false).expect("Texture import unsuccessful.");
-
-        // Normal maps are linear 4-channel textures, not sRGB and not Snorm.
-        assert_eq!(asset.format, TextureFormat::Rgba8Unorm);
-        assert_eq!(asset.width.get(), 32);
-        assert_eq!(asset.height.map(|h| h.get()), Some(32));
-        assert!(matches!(asset.dimension, TextureDimension::D2));
-
-        match &asset.texels {
-            TexelData::Plain(data) => {
-                assert_eq!(data[0], 128);
-                assert_eq!(data[1], 128);
-                assert_eq!(data[2], 255);
-            }
-            _ => panic!("expected plain texel data for a single image."),
-        }
+        Asset::load_from_disk(&texture).unwrap();
     }
 }

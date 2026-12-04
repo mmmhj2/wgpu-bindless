@@ -1,7 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-use crate::asset::asset_types::ConcreteAssetType;
-
 /// A single node of a scene's transform hierarchy.
 ///
 /// Nodes are stored in an arena (`SceneAsset::nodes`); hierarchy is encoded by
@@ -35,6 +33,3 @@ pub struct SceneAsset {
     pub roots: Vec<u32>,
 }
 
-impl ConcreteAssetType for SceneAsset {
-    const SCHEMA_VERSION: u32 = 2;
-}

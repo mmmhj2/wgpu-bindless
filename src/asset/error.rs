@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
+use crate::asset::asset_types::AssetKind;
+
 /// Error produced by an [`AssetImporter`](crate::asset::importer::AssetImporter).
 pub type ImportError = Box<dyn std::error::Error>;
 
@@ -101,7 +103,7 @@ pub enum AssetIoError {
     MissingFilePath(String),
 }
 
-/// Errors from high-level asset operations: importing, loading and persisting.
+/// Errors from high-level asset operations: importing, loading and querying.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum AssetError {
@@ -111,7 +113,13 @@ pub enum AssetError {
     #[error("import failed")]
     Import(#[from] ImportError),
 
-    /// Note: This should be extremely rare, and is usually indicative of a bug in the engine or a plugin.
-    #[error("a lock was poisoned by a previous panic")]
-    LockPoisoned,
+    #[error("asset '{0}' is not loaded")]
+    Missing(String),
+
+    #[error("asset '{name}' holds {actual:?}, but {expected:?} was expected")]
+    WrongKind {
+        name: String,
+        actual: AssetKind,
+        expected: AssetKind,
+    },
 }

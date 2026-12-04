@@ -1,6 +1,6 @@
 use serde::{Serialize, Deserialize};
 
-use crate::asset::asset_types::{ConcreteAssetType, static_mesh_asset::StaticMeshAsset};
+use crate::asset::asset_types::static_mesh_asset::StaticMeshAsset;
 
 /// One geometry that animation can deform.
 ///
@@ -12,6 +12,9 @@ use crate::asset::asset_types::{ConcreteAssetType, static_mesh_asset::StaticMesh
 /// Two primitives of one mesh are two rigs even when they share a skin, because
 /// the rest pose, the morph target and the skinning stream are all
 /// per-primitive.
+///
+/// The schema version lives in the asset-type table
+/// ([`crate::asset::asset_types::ConcreteAssetType`]).
 #[derive(Serialize, Deserialize, Debug)]
 pub struct DeformableMeshAsset {
     /// Name of the skin asset that this mesh is bound to.
@@ -37,15 +40,4 @@ pub struct DeformableMeshAsset {
     /// `None` for a morph-only mesh. Such a mesh never dispatches the skinning
     /// stage, so it has no skinning columns at all.
     pub skinning: Option<(Vec<[u32; 4]>, Vec<[f32; 4]>)>,
-}
-
-impl ConcreteAssetType for DeformableMeshAsset {
-    /// 2: Added morph target.
-    /// 3: `animation: Vec` became `skinning: Option<Vec>`; morph-only meshes
-    ///    store `None` instead of an empty sentinel stream.
-    /// 4: The embedded rest pose (`StaticMeshAsset` schema 2) stores one
-    ///    column per attribute instead of the interleaved `vp`/`va` pair.
-    /// 5: `skinning` became the plain `(bone indices, bone weights)` column
-    ///    pair, replacing the `VertexBufferSkinning` wrapper struct.
-    const SCHEMA_VERSION: u32 = 5;
 }

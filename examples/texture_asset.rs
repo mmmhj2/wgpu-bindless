@@ -3,10 +3,10 @@ use std::sync::Arc;
 use rust_renderer::{
     app::DefaultAppHandler,
     asset::{
-        asset_manager::AssetManager,
+        asset_loader::AssetLoader,
         asset_store::{ImportJob, ImportManifest, ManifestEntry},
-        asset_types::AssetData::TextureAssetType,
-        importer::image_file_importer::ColorSpace,
+        asset_types::texture_asset::TextureAsset,
+        importer::ColorSpace,
     },
     renderer::{
         drawable::{drawable_mesh_traits::DrawableMesh, immediate_mesh::ImmediateMeshBuilder},
@@ -22,7 +22,7 @@ use winit::{event_loop::EventLoop, window::Window};
 
 pub struct State {
     orchestrator: RenderOrchestrator,
-    _asset_manager: AssetManager,
+    _loader: AssetLoader,
     material: PBRMaterial,
 }
 
@@ -30,44 +30,39 @@ impl RendererState for State {
     async fn new(window: Arc<Window>) -> Self {
         let mut orchestrator = RenderOrchestrator::new(window, RendererConfig::default()).await;
 
-        // Load the texture through an import manifest, so it is imported only
-        // once and reused from disk afterwards.
-        let asset_manager = AssetManager::new();
+        // The manifest object is in-memory only, so this re-imports on every
+        // run; persisting it is part of the disk-driven scene loading work.
+        let mut loader = AssetLoader::new();
         let mut manifest: ImportManifest = Default::default();
         manifest.entries = vec![
             ManifestEntry { job: ImportJob::image("resource/skybox/back.jpg", ColorSpace::Srgb), outputs: Vec::new() },
         ];
-        asset_manager.from_manifest(manifest).expect("failed to import manifest");
+        loader.from_manifest(manifest).expect("failed to import manifest");
 
         let material = {
-            let asset_db = asset_manager.get_database();
-            let texture_asset = asset_db.iter().next().expect("at least one asset should be imported successfully");
-            if let TextureAssetType(asset) = texture_asset.1.read().unwrap().get_data() {
-                let mut upload = orchestrator.upload_context();
-                let default_sampler = upload.bindless().get_default_sampler();
-                let default_normal = upload.bindless().get_default_bump_texture();
-                let default_mrao = upload.bindless().get_default_mrao_texture();
+            let texture = loader.iter::<TextureAsset>().next().expect("at least one texture should be imported");
+            let mut upload = orchestrator.upload_context();
+            let default_sampler = upload.bindless().get_default_sampler();
+            let default_normal = upload.bindless().get_default_bump_texture();
+            let default_mrao = upload.bindless().get_default_mrao_texture();
 
-                let uploaded = upload
-                    .upload_texture(texture_asset.0, asset)
-                    .expect("failed to upload the texture asset");
+            let uploaded = upload
+                .upload_texture(texture.name(), &texture)
+                .expect("failed to upload the texture asset");
 
-                PBRMaterial::new(
-                    uploaded.handle,
-                    default_normal,
-                    default_mrao,
-                    uploaded.sampler,
-                    default_sampler,
-                    default_sampler,
-                )
-            } else {
-                panic!("unexpected asset type");
-            }
+            PBRMaterial::new(
+                uploaded.handle,
+                default_normal,
+                default_mrao,
+                uploaded.sampler,
+                default_sampler,
+                default_sampler,
+            )
         };
 
         Self {
             orchestrator,
-            _asset_manager: asset_manager,
+            _loader: loader,
             material,
         }
     }

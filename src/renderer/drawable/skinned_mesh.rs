@@ -13,7 +13,7 @@ use crate::{
         },
         resources::{
             mesh_layout::ModelMatrixBindingSource,
-            rig_plan::{FinalBuffer, RigStages},
+            rig_resolution::{FinalBuffer, RigStages},
         },
         upload::{
             buffer::upload_buffer,
@@ -150,9 +150,9 @@ struct AnimationState {
 #[derive(Debug)]
 pub struct AnimatedMesh {
     geometry: Arc<GpuSkinnedMesh>,
-    /// Stage set and final vertex stream, decided during `prepare_scene`.
+    /// Stage set and final vertex stream, decided by the rig resolver.
     stages: RigStages,
-    /// The player that drives this mesh, assigned during `prepare_scene`.
+    /// The player that drives this mesh, assigned during scene preparation.
     player: PlayerId,
     /// Morph targets of this mesh, shared with every instance.
     morph_targets: Option<Arc<GpuMorphTargets>>,
@@ -420,10 +420,10 @@ impl AnimatedMesh {
     /// Whether this mesh runs at least one deformation stage.
     pub fn is_animated(&self) -> bool { !self.stages.is_empty() }
 
-    /// Stage set decided during `prepare_scene`.
+    /// Stage set decided by the rig resolver.
     pub fn stages(&self) -> RigStages { self.stages }
 
-    /// The player that drives this mesh, assigned during `prepare_scene`.
+    /// The player that drives this mesh, assigned during scene preparation.
     pub fn player(&self) -> PlayerId { self.player }
 
     /// Vertex stream the rasterizer reads.

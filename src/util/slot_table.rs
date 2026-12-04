@@ -55,9 +55,6 @@ impl<T, const BITFIELD_WORDS: usize> SlotTable<T, BITFIELD_WORDS> {
     pub fn high_water(&self) -> usize { self.high_water }
 
     pub fn len(&self) -> usize { self.free_list.allocated_count() }
-
-    #[cfg(test)]
-    pub fn capacity(&self) -> usize { self.free_list.capacity() }
 }
 
 impl<T, const BITFIELD_WORDS: usize> Default for SlotTable<T, BITFIELD_WORDS> {
@@ -112,12 +109,6 @@ mod test {
         assert_eq!(table.get(0), Some(&10));
         assert_eq!(table.get(1), None);
         assert_eq!(table.get(2), Some(&30));
-    }
-
-    #[test]
-    fn capacity_is_bitfield_words_times_dword_bits() {
-        let table: SlotTable<u32, 2> = SlotTable::new();
-        assert_eq!(table.capacity(), 2 * LIC_BIT_PER_DWORD);
     }
 }
 

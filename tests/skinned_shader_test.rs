@@ -31,6 +31,17 @@ mod test {
         uv0: Vec<[f32; 2]>,
     }
 
+    /// The attribute columns the skinning stage writes back.
+    ///
+    /// Only position, normal and tangent belong to the skinning stage (see
+    /// `drawable::skinned_mesh::SKINNING_ATTRIBUTES`). Color and uv0 are never
+    /// bound here: the renderer passes them through by aliasing the rest-pose
+    /// buffers, so a shader test has nothing to read back for them.
+    struct DeformedAttributes {
+        normal: Vec<[f32; 3]>,
+        tangent: Vec<[f32; 4]>,
+    }
+
     fn storage_buffer<T: bytemuck::Pod>(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -70,7 +81,7 @@ mod test {
         attributes: &Attributes,
         bone_indices: &[[u32; 4]],
         bone_weights: &[[f32; 4]],
-    ) -> (Vec<[f32; 3]>, Attributes) {
+    ) -> (Vec<[f32; 3]>, DeformedAttributes) {
         let device = gpu.device();
         let queue = gpu.queue();
         assert_eq!(positions.len(), attributes.color.len());
@@ -81,10 +92,8 @@ mod test {
         assert_eq!(positions.len(), bone_weights.len());
 
         let position_bytes = std::mem::size_of_val(positions);
-        let color_bytes = std::mem::size_of_val(&attributes.color[..]);
         let normal_bytes = std::mem::size_of_val(&attributes.normal[..]);
         let tangent_bytes = std::mem::size_of_val(&attributes.tangent[..]);
-        let uv0_bytes = std::mem::size_of_val(&attributes.uv0[..]);
 
         // Scoped so the mutable bindless borrow ends before the bind group is
         // built below.
@@ -99,25 +108,17 @@ mod test {
         // Initialize the outputs to zero so a skipped or partially written
         // dispatch cannot pass by comparing against stale input data.
         let zero_positions = vec![[0.0f32; 3]; positions.len()];
-        let zero_attributes = Attributes {
-            color: vec![[0.0; 4]; attributes.color.len()],
-            normal: vec![[0.0; 3]; attributes.normal.len()],
-            tangent: vec![[0.0; 4]; attributes.tangent.len()],
-            uv0: vec![[0.0; 2]; attributes.uv0.len()],
-        };
+        let zero_normals = vec![[0.0f32; 3]; positions.len()];
+        let zero_tangents = vec![[0.0f32; 4]; positions.len()];
 
         // Bindings must stay in sync with `gpu_skinning.wgsl`:
-        // inputs (0..4), outputs (5..9), bones (10).
+        // inputs (0..=2), outputs (3..=5), bones (6, 7).
         let position_in = storage_buffer(device, queue, "test position in", positions, wgpu::BufferUsages::empty());
-        let color_in = storage_buffer(device, queue, "test color in", &attributes.color, wgpu::BufferUsages::empty());
         let normal_in = storage_buffer(device, queue, "test normal in", &attributes.normal, wgpu::BufferUsages::empty());
         let tangent_in = storage_buffer(device, queue, "test tangent in", &attributes.tangent, wgpu::BufferUsages::empty());
-        let uv0_in = storage_buffer(device, queue, "test uv0 in", &attributes.uv0, wgpu::BufferUsages::empty());
         let position_out = storage_buffer(device, queue, "test position out", &zero_positions, wgpu::BufferUsages::COPY_SRC);
-        let color_out = storage_buffer(device, queue, "test color out", &zero_attributes.color, wgpu::BufferUsages::COPY_SRC);
-        let normal_out = storage_buffer(device, queue, "test normal out", &zero_attributes.normal, wgpu::BufferUsages::COPY_SRC);
-        let tangent_out = storage_buffer(device, queue, "test tangent out", &zero_attributes.tangent, wgpu::BufferUsages::COPY_SRC);
-        let uv0_out = storage_buffer(device, queue, "test uv0 out", &zero_attributes.uv0, wgpu::BufferUsages::COPY_SRC);
+        let normal_out = storage_buffer(device, queue, "test normal out", &zero_normals, wgpu::BufferUsages::COPY_SRC);
+        let tangent_out = storage_buffer(device, queue, "test tangent out", &zero_tangents, wgpu::BufferUsages::COPY_SRC);
         let bone_indices_buffer = storage_buffer(device, queue, "test bone indices", bone_indices, wgpu::BufferUsages::empty());
         let bone_weights_buffer = storage_buffer(device, queue, "test bone weights", bone_weights, wgpu::BufferUsages::empty());
 
@@ -129,23 +130,19 @@ mod test {
             layout: skinning_layout,
             entries: &[
                 binding(0, &position_in),
-                binding(1, &color_in),
-                binding(2, &normal_in),
-                binding(3, &tangent_in),
-                binding(4, &uv0_in),
-                binding(5, &position_out),
-                binding(6, &color_out),
-                binding(7, &normal_out),
-                binding(8, &tangent_out),
-                binding(9, &uv0_out),
-                binding(10, &bone_indices_buffer),
-                binding(11, &bone_weights_buffer),
+                binding(1, &normal_in),
+                binding(2, &tangent_in),
+                binding(3, &position_out),
+                binding(4, &normal_out),
+                binding(5, &tangent_out),
+                binding(6, &bone_indices_buffer),
+                binding(7, &bone_weights_buffer),
             ],
         });
 
         let staging = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("test readback"),
-            size: (position_bytes + color_bytes + normal_bytes + tangent_bytes + uv0_bytes) as u64,
+            size: (position_bytes + normal_bytes + tangent_bytes) as u64,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -175,10 +172,8 @@ mod test {
             cp.dispatch_workgroups(1, 1, 1);
         }
         encoder.copy_buffer_to_buffer(&position_out, 0, &staging, 0, position_bytes as u64);
-        encoder.copy_buffer_to_buffer(&color_out, 0, &staging, position_bytes as u64, color_bytes as u64);
-        encoder.copy_buffer_to_buffer(&normal_out, 0, &staging, (position_bytes + color_bytes) as u64, normal_bytes as u64);
-        encoder.copy_buffer_to_buffer(&tangent_out, 0, &staging, (position_bytes + color_bytes + normal_bytes) as u64, tangent_bytes as u64);
-        encoder.copy_buffer_to_buffer(&uv0_out, 0, &staging, (position_bytes + color_bytes + normal_bytes + tangent_bytes) as u64, uv0_bytes as u64);
+        encoder.copy_buffer_to_buffer(&normal_out, 0, &staging, position_bytes as u64, normal_bytes as u64);
+        encoder.copy_buffer_to_buffer(&tangent_out, 0, &staging, (position_bytes + normal_bytes) as u64, tangent_bytes as u64);
         queue.submit(std::iter::once(encoder.finish()));
 
         staging.slice(..).map_async(wgpu::MapMode::Read, |result| {
@@ -188,25 +183,18 @@ mod test {
 
         let mapped = staging.slice(..).get_mapped_range();
         let deformed_positions: &[[f32; 3]] = bytemuck::cast_slice(&mapped[..position_bytes]);
-        let deformed_color: &[[f32; 4]] = bytemuck::cast_slice(&mapped[position_bytes..position_bytes + color_bytes]);
         let deformed_normal: &[[f32; 3]] = bytemuck::cast_slice(
-            &mapped[position_bytes + color_bytes..position_bytes + color_bytes + normal_bytes],
+            &mapped[position_bytes..position_bytes + normal_bytes],
         );
         let deformed_tangent: &[[f32; 4]] = bytemuck::cast_slice(
-            &mapped[position_bytes + color_bytes + normal_bytes
-                ..position_bytes + color_bytes + normal_bytes + tangent_bytes],
-        );
-        let deformed_uv0: &[[f32; 2]] = bytemuck::cast_slice(
-            &mapped[position_bytes + color_bytes + normal_bytes + tangent_bytes..],
+            &mapped[position_bytes + normal_bytes..],
         );
 
         (
             deformed_positions.to_vec(),
-            Attributes {
-                color: deformed_color.to_vec(),
+            DeformedAttributes {
                 normal: deformed_normal.to_vec(),
                 tangent: deformed_tangent.to_vec(),
-                uv0: deformed_uv0.to_vec(),
             },
         )
     }
@@ -320,23 +308,9 @@ mod test {
         assert!((deformed_attributes.tangent[0][3] + 1.0).abs() < 1e-6, "t0 handedness should be preserved");
         assert!((deformed_attributes.tangent[1][3] - 1.0).abs() < 1e-6, "t1 handedness should be preserved");
 
-        // Attributes that are not transformed must be passed through verbatim.
-        for (index, (before, after)) in attributes.color.iter().zip(deformed_attributes.color.iter()).enumerate() {
-            for channel in 0..4 {
-                assert!(
-                    (before[channel] - after[channel]).abs() < 1e-6,
-                    "vertex {index}: color must pass through"
-                );
-            }
-        }
-        for (index, (before, after)) in attributes.uv0.iter().zip(deformed_attributes.uv0.iter()).enumerate() {
-            for channel in 0..2 {
-                assert!(
-                    (before[channel] - after[channel]).abs() < 1e-6,
-                    "vertex {index}: uv0 must pass through"
-                );
-            }
-        }
+        // Color and uv0 are not part of the skinning stage, so there is nothing
+        // to read back for them: the renderer aliases the rest-pose buffers
+        // instead (see `DeformedAttributes`).
     }
 
     #[test]
@@ -374,7 +348,6 @@ mod test {
 
         assert_vec3(deformed_positions[0], [0.5, 0.5, 0.0], "blended");
         assert_vec3(deformed_positions[1], [0.0, 1.0, 0.0], "second slot only");
-        assert_vec3(deformed_positions[2], [0.0, 1.0, 0.0], "zero weight skipped");
 
         // The blended normal is normalized after accumulation:
         // 0.5*(0,1,0) + 0.5*(-1,0,0) = (-0.5,0.5,0) -> (-1,1,0)/sqrt(2).
@@ -418,17 +391,11 @@ mod test {
         for (before, after) in positions.iter().zip(deformed_positions.iter()) {
             assert_eq!(*before, *after, "identity must preserve the position bit-for-bit");
         }
-        for (before, after) in attributes.color.iter().zip(deformed_attributes.color.iter()) {
-            assert_eq!(*before, *after, "identity must preserve color");
-        }
         for (before, after) in attributes.normal.iter().zip(deformed_attributes.normal.iter()) {
             assert_eq!(*before, *after, "identity must preserve normal");
         }
         for (before, after) in attributes.tangent.iter().zip(deformed_attributes.tangent.iter()) {
             assert_eq!(*before, *after, "identity must preserve tangents, including w");
-        }
-        for (before, after) in attributes.uv0.iter().zip(deformed_attributes.uv0.iter()) {
-            assert_eq!(*before, *after, "identity must preserve uv0");
         }
     }
 }

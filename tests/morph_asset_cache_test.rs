@@ -8,7 +8,7 @@ mod test {
 
     use rust_renderer::{
         asset::{
-            asset_manager::AssetManager,
+            asset_loader::AssetLoader,
             asset_types::{
                 animation_asset::{MorphTarget, VertexMorphTargetAsset},
                 scene_asset::{SceneAsset, SceneNodeAsset},
@@ -21,7 +21,9 @@ mod test {
             resources::{
                 bindless::BindlessResources,
                 gpu_asset_store::{GpuAssetStore, SceneUploadContext},
+                scene_plan::ScenePlanner,
             },
+            scene::graph::SceneGraph,
             upload::{GpuAssetType, UploadContext, UploadError, MAX_MORPH_TARGETS},
         },
     };
@@ -98,7 +100,7 @@ mod test {
     fn shared_morph_target_is_uploaded_once() {
         let dir = temp_workspace();
         let glb = dir.join("AnimatedMorphCube.glb");
-        let assets = AssetManager::new();
+        let mut assets = AssetLoader::new();
         assets.import(GltfImporter::new(&glb)).expect("morph glTF import should succeed");
 
         let mesh_name = GltfImporter::skinned_primitive_subasset_name(&glb, 0, 0)
@@ -111,11 +113,22 @@ mod test {
         let scene = two_instance_scene(&mesh_name);
 
         let draw_list = {
+            let graph = SceneGraph::from_asset(&scene);
+            let plan = ScenePlanner::new(&assets)
+                .plan(&graph)
+                .expect("scene planning should succeed");
             let mut ctx = SceneUploadContext::new(
                 UploadContext::new(gpu.device(), gpu.queue(), &mut bindless),
                 &assets,
             );
-            store.prepare_scene(&mut ctx, &scene).expect("scene preparation should succeed")
+            let prepared = store
+                .execute(&mut ctx, &plan)
+                .expect("scene preparation should succeed");
+            assert_eq!(
+                prepared.report.skinned_instances, 2,
+                "the plan covers both instances of the shared rig"
+            );
+            prepared.draw_list
         };
 
         assert_eq!(draw_list.count(DrawableType::OpaqueSkinned), 2, "both instances are drawn");
@@ -160,7 +173,10 @@ mod test {
             uploaded.base_weights.is_some(),
             "non-zero base weights must allocate the one-row texture"
         );
-        assert_eq!(uploaded.layout.size(), 196, "49 u32 words");
+        // Layout table: 1 channel count + 8 attribute masks + 8 * 5 offsets,
+        // mirroring `MorphLayout` in `gpu_vertex_morph.wgsl`.
+        let layout_words = 1 + 8 + 8 * 5;
+        assert_eq!(uploaded.layout.size(), layout_words * 4, "the layout must match the WGSL struct");
     }
 
     #[test]

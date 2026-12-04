@@ -2,9 +2,6 @@ use std::num::NonZero;
 
 use serde::{Deserialize, Serialize};
 
-use crate::asset::asset_types::ConcreteAssetType;
-
-
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextureFormat {
     Rgba8Unorm,
@@ -123,8 +120,4 @@ impl TextureAsset {
     }
 }
 
-impl ConcreteAssetType for TextureAsset {
-    /// 2: added [`TextureFormat::Rgba16Float`].
-    const SCHEMA_VERSION: u32 = 2;
-}
 

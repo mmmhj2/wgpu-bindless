@@ -1,38 +1,62 @@
-//! glTF importer entry point and import orchestration.
+//! glTF import entry point and executor.
+//!
+//! Decisions live in [`super::plan::ImportPlan`]: which subassets exist, what
+//! they are called, and which skin / material / track each one binds. This
+//! module loads the document once, asks for the plan, and then turns the plan
+//! into queued assets without making any decision of its own.
 //!
 //! The importer is split by responsibility:
-//! - [`super::naming`]: subasset names,
+//! - [`super::plan`]: every import decision (pure),
+//! - [`super::naming`]: subasset identity,
 //! - [`super::primitive`]: geometry streams and material slots,
 //! - [`super::scene`]: scenes, skins and their node arenas,
 //! - [`super::texture`]: textures, samplers and MRAO,
 //! - [`super::animation`]: baking animation curves into joint-matrix textures.
-//!
-//! This module owns the importer state and decides the import order.
 
-use std::{collections::{HashMap, HashSet}, path::PathBuf, sync::{Arc, RwLock}};
+use std::path::Path;
 
 use crate::asset::{
-    asset_types::{animation_asset::{AnimationAsset, MAX_MORPH_TARGETS}, Asset, AssetData, AssetMetadata},
+    asset_types::{animation_asset::AnimationAsset, Asset, AssetMetadata, ConcreteAssetType},
     error::ImportError,
     importer::{AssetImporter, ImporterContext, gltf_importer::{
-        animation::{animation_duration, bake_joint_track, bake_weight_track, classify_animation, clip_frame_count, clip_source, BAKE_FPS},
+        animation::{animation_duration, bake_joint_track, bake_weight_track, clip_frame_count, BAKE_FPS},
         common::GltfImportError,
-        naming::SubAssetType,
-        texture::MraoKey,
+        naming::SubAssetRef,
+        plan::ImportPlan,
+        primitive, scene, texture,
     }},
 };
 
 /// glTF importer class.
 pub struct GltfImporter {
-    // Guard it by mutex if we want to parallelize it.
-    pub(super) color_textures: HashSet<usize>,
-    pub(super) normal_textures: HashSet<usize>,
-    /// MRAO source combinations requested by material slots.
-    pub(super) mrao_requests: HashSet<MraoKey>,
-    /// Materials already warned about unsupported factor values.
-    pub(super) warned_materials: HashSet<usize>,
     /// The glTF file this importer reads from.
-    pub path: Box<std::path::Path>,
+    path: Box<Path>,
+}
+
+/// The glTF document together with the decoded buffers and images.
+///
+/// Loading is the only part of an import that touches the file; the plan is
+/// built from `document` alone, execution reads `buffers` / `images`.
+pub(super) struct GltfSource {
+    pub document: gltf::Document,
+    pub buffers: Vec<gltf::buffer::Data>,
+    pub images: Vec<gltf::image::Data>,
+}
+
+impl GltfSource {
+    fn load(path: &Path) -> Result<Self, GltfImportError> {
+        let (document, buffers, images) = gltf::import(path)
+            .map_err(|source| GltfImportError::Read { path: path.to_path_buf(), source })?;
+        Ok(Self { document, buffers, images })
+    }
+
+    /// Decoded format of every image, in document order.
+    ///
+    /// The planner needs this because a texture's color space is only meaningful
+    /// for 8-bit RGBA sources; it never reads the pixels.
+    fn image_formats(&self) -> Vec<gltf::image::Format> {
+        self.images.iter().map(|image| image.format).collect()
+    }
 }
 
 impl AssetImporter for GltfImporter {
@@ -45,362 +69,243 @@ impl AssetImporter for GltfImporter {
     ///    `None` instead of an empty sentinel stream.
     /// 9: one glTF animation bakes into one `AnimationAsset` holding every
     ///    track it drives, replacing the split skeletal / morph-weight assets.
-    /// 10: one column per attribute (`StaticMeshAsset` schema 2).
-    /// 11: the remaining vertex wrapper structs are removed.
-    const IMPORTER_VERSION: u32 = 11;
+    /// 10: import decisions moved to `ImportPlan`; textures are keyed by color
+    ///    space (`.tex_{i}` sRGB, `.texl_{i}` linear).
+    /// 11: (vertex-attribute line) one column per attribute, and the vertex
+    ///    wrapper structs are removed.
+    /// 12: merge of both lines: the plan-based import now produces columnar
+    ///    `StaticMeshAsset`s.
+    const IMPORTER_VERSION: u32 = 12;
 
-    fn import(mut self, context: &ImporterContext) -> Result<(), ImportError> {
+    fn import(self, context: &mut ImporterContext) -> Result<(), ImportError> {
         if !self.path.is_file() {
             return Err(Box::new(GltfImportError::SourceNotAFile(self.path.to_path_buf())));
         }
         context.record_source(&self.path);
 
-        // Clone the path so borrowing it does not conflict with `&mut self` passed below.
-        let source_path = self.path.clone();
-        let path = source_path.as_ref();
-        let (document, buffers, images) = gltf::import(path)
-            .map_err(|source| GltfImportError::Read { path: path.to_path_buf(), source })?;
-
-        for b in document.buffers() {
-            if let gltf::buffer::Source::Uri(uri) = b.source() {
-                // Allow embedded Base64 data in URI
-                if !uri.starts_with("data") {
-                    return Err(Box::new(GltfImportError::UnsupportedFeature("external resource")))
-                }
-            }
-        }
-        for i in document.images() {
-            if let gltf::image::Source::Uri { uri, mime_type: _ } = i.source() {
-                if !uri.starts_with("data") {
-                    return Err(Box::new(GltfImportError::UnsupportedFeature("external resource")))
-                }
-            }
-        }
-
-        // glTF only associates a skin with *nodes*, so the skin <-> mesh mapping
-        // must be resolved from the scene graph before any mesh is imported.
-        let skin_usage = Self::resolve_skin_usage(&document);
-        let mut mesh_skin: HashMap<usize, usize> = HashMap::new();
-        for (skin, usage) in &skin_usage {
-            mesh_skin.entry(usage.mesh).or_insert(*skin);
-        }
-        let unskinned_meshes = Self::meshes_used_unskinned(&document);
-
-        for mesh in document.meshes() {
-            log::info!("Found mesh {} with {} primitives, importing...", mesh.index(), mesh.primitives().len());
-
-            let skin_index = mesh_skin.get(&mesh.index()).copied();
-            // A mesh that is also placed on a skinless node keeps its static
-            // asset, so both variants exist and neither is orphaned.
-            let needs_static = skin_index.is_none() || unskinned_meshes.contains(&mesh.index());
-
-            // `mesh.weights` is the static base shape of every morph target asset
-            // of this mesh; a `node.weights` override cannot be expressed yet.
-            let mesh_weights = mesh.weights();
-            if mesh.primitives().any(|primitive| Self::has_morph_targets(&primitive)) {
-                Self::warn_about_node_weight_overrides(&document, &mesh);
-                if skin_index.is_some() && unskinned_meshes.contains(&mesh.index()) {
-                    log::warn!(
-                        "Mesh {} has morph targets and is placed on both skinned and skinless nodes. The skinless placement reuses the skinned deformable asset and will follow skeletal animation.",
-                        mesh.index()
-                    );
-                }
-            }
-
-            // TODO: this loop has become somewhat messy. Needs cleaning up.
-            // Planned direction: extract the per-primitive decision (static
-            // variant vs. deformable asset vs. morph targets) into a planning
-            // step.
-            for primitive in mesh.primitives() {
-                let skinnable = Self::has_skinning_attributes(&primitive);
-                let morph_targets = Self::has_morph_targets(&primitive);
-
-                // A primitive with morph targets is always referenced through its
-                // deformable asset (see `import_from_gltf_scene`), so a static
-                // variant would be orphaned and duplicate the geometry. A
-                // primitive without skinning attributes on a skinned node still
-                // needs its static variant.
-                if (needs_static || !skinnable) && !morph_targets {
-                    let asset_type = SubAssetType::Primitive { mesh: mesh.index(), primitive: primitive.index() };
-                    let subasset_path = Self::generate_subasset_filename(path, asset_type)?;
-                    let subasset_name = Self::generate_subasset_name(path, asset_type)?.into_string()
-                        .map_err(|_| GltfImportError::InvalidSubresourceName(path.to_path_buf()))?;
-                    let imported_mesh = Self::import_from_gltf_primitive(&mut self, &primitive, &buffers)?;
-                    Self::queue_asset(context, subasset_name, subasset_path, AssetData::StaticMeshAssetType(imported_mesh));
-                }
-
-                if !morph_targets && !(skin_index.is_some() && skinnable) {
-                    continue;
-                }
-
-                let asset_type = SubAssetType::SkinnedPrimitive { mesh: mesh.index(), primitive: primitive.index() };
-                let subasset_path = Self::generate_subasset_filename(path, asset_type)?;
-                let subasset_name = Self::generate_subasset_name(path, asset_type)?.into_string()
-                    .map_err(|_| GltfImportError::InvalidSubresourceName(path.to_path_buf()))?;
-
-                let morph_target_name = if morph_targets {
-                    let target_type = SubAssetType::MorphTarget { mesh: mesh.index(), primitive: primitive.index() };
-                    let target_path = Self::generate_subasset_filename(path, target_type)?;
-                    let target_name = Self::generate_subasset_name(path, target_type)?.into_string()
-                        .map_err(|_| GltfImportError::InvalidSubresourceName(path.to_path_buf()))?;
-                    let imported_targets = Self::import_morph_targets(
-                        &primitive,
-                        &buffers,
-                        subasset_name.clone(),
-                        mesh_weights,
-                    )?;
-                    Self::queue_asset(context, target_name.clone(), target_path, AssetData::VertexMorphTargetAssetType(imported_targets));
-                    Some(target_name)
-                } else {
-                    None
-                };
-
-                // The skinning attributes are what binds a mesh to a skin. A
-                // primitive with morph targets but without them is morph-only.
-                let skin_name = match skin_index {
-                    Some(skin_index) if skinnable => {
-                        let usage = skin_usage[&skin_index];
-                        Some(Self::generate_subasset_name(
-                            path,
-                            SubAssetType::Skin { scene: usage.scene, skin: skin_index }
-                        )?.into_string().map_err(|_| GltfImportError::InvalidSubresourceName(path.to_path_buf()))?)
-                    }
-                    _ => None,
-                };
-
-                let imported_mesh = Self::import_skinned_from_gltf_primitive(
-                    &mut self,
-                    &primitive,
-                    &buffers,
-                    skin_name,
-                    morph_target_name,
-                )?;
-                Self::queue_asset(context, subasset_name, subasset_path, AssetData::SkinnedMeshAssetType(imported_mesh));
-            }
-        }
-
-        log::info!("Queuing import for color textures: {:?}", self.color_textures);
-        for texture_idx in self.color_textures {
-            let asset_type = SubAssetType::Texture(texture_idx);
-            let subasset_path = Self::generate_subasset_filename(path, asset_type)?;
-            let subasset_name = Self::generate_subasset_name(path, asset_type)?.into_string()
-                .map_err(|_| GltfImportError::InvalidSubresourceName(path.to_path_buf()))?;
-            log::info!("Found color texture {}.", subasset_name);
-            let imported_texture = Self::import_from_gltf_texture(
-                &document.textures().nth(texture_idx).expect("texture index should be valid"),
-                &images, true
-            )?;
-            Self::queue_asset(context, subasset_name, subasset_path, AssetData::TextureAssetType(imported_texture));
-        }
-
-        log::info!("Queuing import for normal textures:{:?}", self.normal_textures);
-        for texture_idx in self.normal_textures {
-            let asset_type = SubAssetType::Texture(texture_idx);
-            let subasset_path = Self::generate_subasset_filename(path, asset_type)?;
-            let subasset_name = Self::generate_subasset_name(path, asset_type)?.into_string()
-                .map_err(|_| GltfImportError::InvalidSubresourceName(path.to_path_buf()))?;
-            log::info!("Found normal texture {}.", subasset_name);
-            let imported_texture = Self::import_from_gltf_texture(
-                &document.textures().nth(texture_idx).expect("texture index should be valid"),
-                &images, false
-            )?;
-            Self::queue_asset(context, subasset_name, subasset_path, AssetData::TextureAssetType(imported_texture));
-        }
-
-        let mrao_requests: Vec<MraoKey> = self.mrao_requests.iter().copied().collect();
-        for key in mrao_requests {
-            let asset_type = SubAssetType::MraoTexture(key);
-            let subasset_path = Self::generate_subasset_filename(path, asset_type)?;
-            let subasset_name = Self::generate_subasset_name(path, asset_type)?.into_string()
-                .map_err(|_| GltfImportError::InvalidSubresourceName(path.to_path_buf()))?;
-            log::info!("Generating MRAO texture {}.", subasset_name);
-            let imported_texture = Self::import_from_gltf_mrao(&document, &images, key)?;
-            Self::queue_asset(context, subasset_name, subasset_path, AssetData::TextureAssetType(imported_texture));
-        }
-
-        for scene in document.scenes() {
-            let asset_type = SubAssetType::Scene(scene.index());
-            let subasset_path = Self::generate_subasset_filename(path, asset_type)?;
-            let subasset_name = Self::generate_subasset_name(path, asset_type)?.into_string()
-                .map_err(|_| GltfImportError::InvalidSubresourceName(path.to_path_buf()))?;
-            log::info!("Found scene {}.", subasset_name);
-            let imported_scene = Self::import_from_gltf_scene(path, &document, &scene)?;
-            Self::queue_asset(context, subasset_name, subasset_path, AssetData::SceneAssetType(imported_scene));
-        }
-
-        // Skins are scoped to the scene that uses them, so that `scene_node`
-        // indices can point into that scene's node arena. Importing them after
-        // the scenes keeps the log order readable; the arena indices come from
-        // the shared `build_scene_index_map`, not from the imported asset.
-        let mut skin_inverse_bind_matrices: HashMap<usize, Vec<[[f32; 4]; 4]>> = HashMap::new();
-        let mut skin_indices: Vec<usize> = skin_usage.keys().copied().collect();
-        skin_indices.sort_unstable();
-        for skin_index in skin_indices {
-            let usage = skin_usage[&skin_index];
-            let scene = document.scenes().nth(usage.scene)
-                .ok_or(GltfImportError::IndexOutOfRange(usage.scene))?;
-            let skin = document.skins().nth(skin_index)
-                .ok_or(GltfImportError::IndexOutOfRange(skin_index))?;
-
-            let asset_type = SubAssetType::Skin { scene: usage.scene, skin: skin_index };
-            let subasset_path = Self::generate_subasset_filename(path, asset_type)?;
-            let subasset_name = Self::generate_subasset_name(path, asset_type)?.into_string()
-                .map_err(|_| GltfImportError::InvalidSubresourceName(path.to_path_buf()))?;
-            log::info!("Found skin {} with {} joints.", subasset_name, skin.joints().count());
-
-            let imported_skin = Self::import_from_gltf_skin(path, &document, &scene, &skin, &buffers)?;
-            skin_inverse_bind_matrices.insert(
-                skin_index,
-                imported_skin.joints.iter().map(|joint| joint.inverse_bind_matrix).collect(),
-            );
-            Self::queue_asset(context, subasset_name, subasset_path, AssetData::SkinAssetType(imported_skin));
-        }
-
-        // Animations are baked right away: every frame is sampled on the CPU and
-        // packed into a texture, so the runtime only has to pick a row per draw.
-        //
-        // One glTF animation becomes one asset holding every track it drives.
-        // Keeping the tracks together guarantees they share one clock.
-        for animation in document.animations() {
-            let classification = classify_animation(&animation, &document, &skin_usage);
-            if classification.skin.is_none() && classification.morph_tracks.is_empty() {
-                log::info!(
-                    "Skipping animation '{}': it drives neither a skin nor morph weights.",
-                    animation.name().unwrap_or("<unnamed>")
-                );
-                continue;
-            }
-
-            let scene = classification.scene.unwrap_or_else(|| {
-                log::warn!(
-                    "Animation '{}' is not reachable from any scene; scoping its clip to scene 0.",
-                    animation.name().unwrap_or("<unnamed>")
-                );
-                0
-            });
-            let source = clip_source(scene, animation.index());
-            // Every track of this clip is baked from the same duration.
-            let duration = animation_duration(&animation, &buffers);
-
-            let mut tracks = Vec::new();
-
-            if let Some(skin_index) = classification.skin {
-                match skin_inverse_bind_matrices.get(&skin_index) {
-                    Some(inverse_bind_matrices) => {
-                        let skin = document.skins().nth(skin_index)
-                            .ok_or(GltfImportError::IndexOutOfRange(skin_index))?;
-                        let usage = skin_usage[&skin_index];
-                        let skin_name = Self::generate_subasset_name(path, SubAssetType::Skin { scene: usage.scene, skin: skin_index })?
-                            .into_string().map_err(|_| GltfImportError::InvalidSubresourceName(path.to_path_buf()))?;
-
-                        tracks.push(bake_joint_track(
-                            &document,
-                            &buffers,
-                            &animation,
-                            &skin,
-                            inverse_bind_matrices,
-                            usage.node,
-                            skin_name,
-                            duration,
-                            BAKE_FPS,
-                        )?);
-                    }
-                    None => {
-                        log::warn!(
-                            "Skipping the joint track of animation '{}': skin {} was not imported.",
-                            animation.name().unwrap_or("<unnamed>"),
-                            skin_index
-                        );
-                    }
-                }
-            }
-
-            // Every morph primitive of every animated mesh gets its own weight
-            // track: the targets and the vertex counts live on the primitive.
-            for track in &classification.morph_tracks {
-                let mesh = document.meshes().nth(track.mesh)
-                    .ok_or(GltfImportError::IndexOutOfRange(track.mesh))?;
-
-                for primitive in mesh.primitives() {
-                    if !Self::has_morph_targets(&primitive) {
-                        continue;
-                    }
-                    let target_count = primitive.morph_targets().len().min(MAX_MORPH_TARGETS);
-
-                    let target_name = Self::generate_subasset_name(
-                        path,
-                        SubAssetType::MorphTarget { mesh: mesh.index(), primitive: primitive.index() }
-                    )?.into_string().map_err(|_| GltfImportError::InvalidSubresourceName(path.to_path_buf()))?;
-                    let mesh_name = Self::generate_subasset_name(
-                        path,
-                        SubAssetType::SkinnedPrimitive { mesh: mesh.index(), primitive: primitive.index() }
-                    )?.into_string().map_err(|_| GltfImportError::InvalidSubresourceName(path.to_path_buf()))?;
-
-                    tracks.push(bake_weight_track(
-                        &track.channel,
-                        &buffers,
-                        target_count,
-                        duration,
-                        BAKE_FPS,
-                        mesh_name,
-                        target_name,
-                    )?);
-                }
-            }
-
-            if tracks.is_empty() {
-                log::warn!(
-                    "Animation '{}' produced no usable track; it is skipped.",
-                    animation.name().unwrap_or("<unnamed>")
-                );
-                continue;
-            }
-
-            let asset_type = SubAssetType::Animation { scene, animation: animation.index() };
-            let subasset_path = Self::generate_subasset_filename(path, asset_type)?;
-            let subasset_name = Self::generate_subasset_name(path, asset_type)?.into_string()
-                .map_err(|_| GltfImportError::InvalidSubresourceName(path.to_path_buf()))?;
-            log::info!(
-                "Baking animation '{}' as {} with {} track(s).",
-                animation.name().unwrap_or("<unnamed>"),
-                subasset_name,
-                tracks.len()
-            );
-
-            Self::queue_asset(context, subasset_name, subasset_path, AssetData::AnimationAssetType(AnimationAsset {
-                source,
-                tracks,
-                frames: clip_frame_count(duration),
-                fps: BAKE_FPS,
-            }));
-        }
-
+        let source = GltfSource::load(&self.path)?;
+        let plan = ImportPlan::from_document(
+            &source.document,
+            &self.path,
+            &source.image_formats(),
+        )?;
+        plan.log();
+        execute(&plan, &source, context)?;
         Ok(())
     }
 }
 
 impl GltfImporter {
     pub fn new(path: impl AsRef<std::path::Path>) -> Self {
-        Self {
-            color_textures: HashSet::new(),
-            normal_textures: HashSet::new(),
-            mrao_requests: HashSet::new(),
-            warned_materials: HashSet::new(),
-            path: path.as_ref().into(),
+        Self { path: path.as_ref().into() }
+    }
+}
+
+/// Turn a plan into queued assets.
+///
+/// Every stage is strict and performs no graceful degradation as all
+/// degradation decisions were made by the plan, so an error here is a real
+/// asset or data error.
+pub(super) fn execute(
+    plan: &ImportPlan,
+    source: &GltfSource,
+    context: &mut ImporterContext,
+) -> Result<(), GltfImportError> {
+    import_meshes(plan, source, context)?;
+    import_textures(plan, source, context)?;
+    import_mraos(plan, source, context)?;
+    import_scenes(plan, source, context)?;
+    import_skins(plan, source, context)?;
+    import_animations(plan, source, context)?;
+    Ok(())
+}
+
+fn import_meshes(
+    plan: &ImportPlan,
+    source: &GltfSource,
+    context: &mut ImporterContext,
+) -> Result<(), GltfImportError> {
+    let document = &source.document;
+
+    for planned_mesh in &plan.meshes {
+        let mesh = document.meshes().nth(planned_mesh.index)
+            .ok_or(GltfImportError::IndexOutOfRange(planned_mesh.index))?;
+
+        for planned in &planned_mesh.primitives {
+            let primitive = mesh.primitives().nth(planned.primitive)
+                .ok_or(GltfImportError::IndexOutOfRange(planned.primitive))?;
+
+            // The rest pose is the static variant and/or the deformable mesh's
+            // geometry, so it is built once and shared when both are planned.
+            let restpose = primitive::build_static_primitive(&primitive, &source.buffers, &planned.material)?;
+
+            if let (Some(static_asset), false) = (&planned.static_variant, planned.deformable.is_some()) {
+                queue_asset(context, static_asset, restpose);
+                continue;
+            }
+            if let Some(static_asset) = &planned.static_variant {
+                queue_asset(context, static_asset, restpose.clone());
+            }
+
+            let Some(deformable) = &planned.deformable else { continue };
+            if let Some(morph) = &deformable.morph {
+                let targets = primitive::build_morph_targets(
+                    &primitive,
+                    &source.buffers,
+                    &deformable.asset.name,
+                    morph,
+                )?;
+                queue_asset(context, &morph.asset, targets);
+            }
+
+            let mesh_asset = primitive::build_deformable_primitive(
+                &primitive,
+                &source.buffers,
+                deformable.skin.as_ref().map(|skin| skin.name.as_str()),
+                deformable.morph.as_ref().map(|morph| morph.asset.name.as_str()),
+                planned.skin_attributes,
+                restpose,
+            )?;
+            queue_asset(context, &deformable.asset, mesh_asset);
         }
     }
 
-    /// Register a produced asset into the importer's batch.
-    fn queue_asset(context: &ImporterContext, subasset_name: String, subasset_path: PathBuf, data: AssetData) {
-        let imported_asset = Arc::from(
-            RwLock::from(Asset::new(
-                AssetMetadata::new(
-                    subasset_name.clone(),
-                    Some(subasset_path.into_boxed_path())
-                ),
-                data
-            ))
-        );
-        context.asset_batch.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(subasset_name, imported_asset);
+    Ok(())
+}
+
+fn import_textures(
+    plan: &ImportPlan,
+    source: &GltfSource,
+    context: &mut ImporterContext,
+) -> Result<(), GltfImportError> {
+    for planned in &plan.textures {
+        let texture = source.document.textures().nth(planned.index)
+            .ok_or(GltfImportError::IndexOutOfRange(planned.index))?;
+        let asset = texture::build_texture(&texture, &source.images, planned.color_space)?;
+        queue_asset(context, &planned.asset, asset);
     }
+
+    Ok(())
+}
+
+fn import_mraos(
+    plan: &ImportPlan,
+    source: &GltfSource,
+    context: &mut ImporterContext,
+) -> Result<(), GltfImportError> {
+    for planned in &plan.mraos {
+        let asset = texture::build_mrao_texture(&source.document, &source.images, planned.key)?;
+        queue_asset(context, &planned.asset, asset);
+    }
+
+    Ok(())
+}
+
+fn import_scenes(
+    plan: &ImportPlan,
+    source: &GltfSource,
+    context: &mut ImporterContext,
+) -> Result<(), GltfImportError> {
+    for planned in &plan.scenes {
+        let asset = scene::build_scene_asset(&source.document, planned)?;
+        queue_asset(context, &planned.asset, asset);
+    }
+
+    Ok(())
+}
+
+fn import_skins(
+    plan: &ImportPlan,
+    source: &GltfSource,
+    context: &mut ImporterContext,
+) -> Result<(), GltfImportError> {
+    let document = &source.document;
+
+    for planned in &plan.skins {
+        let skin = document.skins().nth(planned.index)
+            .ok_or(GltfImportError::IndexOutOfRange(planned.index))?;
+        let planned_scene = plan.scenes.iter()
+            .find(|scene| scene.index == planned.scene)
+            .ok_or(GltfImportError::IndexOutOfRange(planned.scene))?;
+
+        let asset = scene::build_skin_asset(&skin, planned, &planned_scene.asset.name, &source.buffers)?;
+        queue_asset(context, &planned.asset, asset);
+    }
+
+    Ok(())
+}
+
+fn import_animations(
+    plan: &ImportPlan,
+    source: &GltfSource,
+    context: &mut ImporterContext,
+) -> Result<(), GltfImportError> {
+    let document = &source.document;
+
+    for planned in &plan.animations {
+        let animation = document.animations().nth(planned.index)
+            .ok_or(GltfImportError::IndexOutOfRange(planned.index))?;
+
+        // Every track of this clip is baked from the same duration, so they all
+        // produce the same frame count.
+        let duration = animation_duration(&animation, &source.buffers);
+        let mut tracks = Vec::new();
+
+        if let Some(joint) = &planned.joint {
+            let skin = document.skins().nth(joint.skin_index)
+                .ok_or(GltfImportError::IndexOutOfRange(joint.skin_index))?;
+            let inverse_bind_matrices = scene::read_inverse_bind_matrices(&skin, &source.buffers)?;
+
+            tracks.push(bake_joint_track(
+                document,
+                &source.buffers,
+                &animation,
+                &skin,
+                &inverse_bind_matrices,
+                joint.mesh_node,
+                joint.skin.name.clone(),
+                duration,
+                BAKE_FPS,
+            )?);
+        }
+
+        for weight in &planned.weights {
+            let channel = animation.channels().nth(weight.channel)
+                .ok_or(GltfImportError::IndexOutOfRange(weight.channel))?;
+
+            tracks.push(bake_weight_track(
+                &channel,
+                &source.buffers,
+                weight.target_count,
+                duration,
+                BAKE_FPS,
+                weight.mesh_asset.name.clone(),
+                weight.target_asset.name.clone(),
+            )?);
+        }
+
+        queue_asset(context, &planned.asset, AnimationAsset {
+            source: planned.source.clone(),
+            tracks,
+            frames: clip_frame_count(duration),
+            fps: BAKE_FPS,
+        });
+    }
+
+    Ok(())
+}
+
+/// Register a produced asset into the importer's batch.
+fn queue_asset<T: ConcreteAssetType>(
+    context: &mut ImporterContext,
+    subasset: &SubAssetRef,
+    payload: T,
+) {
+    context.queue(Asset::new(
+        AssetMetadata::new(
+            subasset.name.clone(),
+            Some(subasset.path.clone().into_boxed_path()),
+        ),
+        payload,
+    ));
 }

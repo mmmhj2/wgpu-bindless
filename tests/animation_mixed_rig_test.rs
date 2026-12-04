@@ -8,8 +8,8 @@
 //! - two instances of one rig sharing one clip catalog.
 //!
 //! The fixtures are hand-built assets saved through the normal container path,
-//! so the tests exercise `GpuAssetStore::prepare_scene` exactly like a scene
-//! loaded from disk.
+//! so the tests plan and execute them exactly like a scene loaded from disk
+//! (`ScenePlanner::plan` + `GpuAssetStore::execute`).
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod common;
@@ -24,7 +24,7 @@ mod test {
 
     use rust_renderer::{
         asset::{
-            asset_manager::AssetManager,
+            asset_loader::AssetLoader,
             asset_types::{
                 animation_asset::{
                     AnimationAsset, BakedTrack, MorphTarget, VertexMorphTargetAsset,
@@ -34,7 +34,7 @@ mod test {
                 deformable_mesh_asset::DeformableMeshAsset,
                 static_mesh_asset::{StaticMeshAsset, StaticMeshMaterial},
                 texture_asset::{Sampler, TexelData, TextureAsset, TextureDimension, TextureFormat},
-                Asset, AssetData, AssetMetadata,
+                Asset, AssetMetadata, ConcreteAssetType,
             },
         },
         renderer::{
@@ -48,8 +48,10 @@ mod test {
                 bindless::BindlessResources,
                 gpu_asset_store::{GpuAssetStore, SceneUploadContext},
                 mesh_layout::MeshLayout,
-                rig_plan::{FinalBuffer, RigStages},
+                rig_resolution::{FinalBuffer, RigStages},
+                scene_plan::{PrepareReport, ScenePlanner},
             },
+            scene::graph::SceneGraph,
             upload::UploadContext,
         },
     };
@@ -73,7 +75,7 @@ mod test {
         dir
     }
 
-    fn save_asset(dir: &Path, name: &str, data: AssetData) {
+    fn save_asset<T: ConcreteAssetType>(dir: &Path, name: &str, data: T) {
         let path = dir.join(format!("{name}.asset"));
         let asset = Asset::new(
             AssetMetadata::new(name.to_string(), Some(path.clone().into_boxed_path())),
@@ -82,15 +84,15 @@ mod test {
         asset.save_to_disk().expect("fixture asset should save");
     }
 
-    fn load_assets(dir: &Path) -> AssetManager {
-        let manager = AssetManager::new();
+    fn load_assets(dir: &Path) -> AssetLoader {
+        let mut loader = AssetLoader::new();
         for entry in std::fs::read_dir(dir).expect("fixture directory should be readable") {
             let path = entry.expect("fixture entry").path();
-            manager
+            loader
                 .load_asset_file(&path)
                 .unwrap_or_else(|error| panic!("fixture asset '{}' should load: {error}", path.display()));
         }
-        manager
+        loader
     }
 
     /// Build an RGBA16F texture from rows of target weights.
@@ -169,30 +171,30 @@ mod test {
         save_asset(
             dir,
             "mixed.skin",
-            AssetData::SkinAssetType(SkinAsset {
+            SkinAsset {
                 scene: "mixed.scene".into(),
                 joints: vec![SkinJoint {
                     scene_node: 0,
                     inverse_bind_matrix: identity(),
                 }],
-            }),
+            },
         );
         save_asset(
             dir,
             "mixed.morphtgt",
-            AssetData::VertexMorphTargetAssetType(VertexMorphTargetAsset {
+            VertexMorphTargetAsset {
                 mesh: "mixed.skpr".into(),
                 targets: vec![MorphTarget {
                     position: Some(vec![[0.5, 0.0, 0.0]]),
                     ..Default::default()
                 }],
                 default_weights: None,
-            }),
+            },
         );
         save_asset(
             dir,
             "mixed.skpr",
-            AssetData::SkinnedMeshAssetType(DeformableMeshAsset {
+            DeformableMeshAsset {
                 skin: Some("mixed.skin".into()),
                 morph_target: Some("mixed.morphtgt".into()),
                 restpose: restpose([0.0, 0.0, 0.0]),
@@ -200,12 +202,12 @@ mod test {
                     vec![[0; 4]],
                     vec![[1.0, 0.0, 0.0, 0.0]],
                 )),
-            }),
+            },
         );
         save_asset(
             dir,
             "mixed.anim",
-            AssetData::AnimationAssetType(AnimationAsset {
+            AnimationAsset {
                 source: "scene0/anim0".into(),
                 tracks: vec![BakedTrack::Joints {
                     skin: "mixed.skin".into(),
@@ -213,12 +215,12 @@ mod test {
                 }],
                 frames: 1,
                 fps: 30.0,
-            }),
+            },
         );
         save_asset(
             dir,
             "mixed.morphanim",
-            AssetData::AnimationAssetType(AnimationAsset {
+            AnimationAsset {
                 source: "scene0/anim1".into(),
                 tracks: vec![BakedTrack::MorphWeights {
                     mesh: "mixed.skpr".into(),
@@ -227,9 +229,9 @@ mod test {
                 }],
                 frames: 1,
                 fps: 30.0,
-            }),
+            },
         );
-        save_asset(dir, "mixed.scene", AssetData::SceneAssetType(scene(&["mixed.skpr"])));
+        save_asset(dir, "mixed.scene", scene(&["mixed.skpr"]));
     }
 
     /// A morph-only rig whose neutral shape comes from `mesh.weights`, with no
@@ -238,26 +240,26 @@ mod test {
         save_asset(
             dir,
             "base.morphtgt",
-            AssetData::VertexMorphTargetAssetType(VertexMorphTargetAsset {
+            VertexMorphTargetAsset {
                 mesh: "base.skpr".into(),
                 targets: vec![MorphTarget {
                     position: Some(vec![[1.0, 0.0, 0.0]]),
                     ..Default::default()
                 }],
                 default_weights: Some(vec![0.25]),
-            }),
+            },
         );
         save_asset(
             dir,
             "base.skpr",
-            AssetData::SkinnedMeshAssetType(DeformableMeshAsset {
+            DeformableMeshAsset {
                 skin: None,
                 morph_target: Some("base.morphtgt".into()),
                 restpose: restpose([0.0, 0.0, 0.0]),
                 skinning: None,
-            }),
+            },
         );
-        save_asset(dir, "base.scene", AssetData::SceneAssetType(scene(&["base.skpr"])));
+        save_asset(dir, "base.scene", scene(&["base.skpr"]));
     }
 
     fn setup() -> (GpuContext, BindlessResources, ComputePipelineLibrary) {
@@ -272,27 +274,28 @@ mod test {
     fn prepare(
         gpu: &GpuContext,
         bindless: &mut BindlessResources,
-        manager: &AssetManager,
+        loader: &AssetLoader,
         scene_name: &str,
-    ) -> (GpuAssetStore, DrawList) {
+    ) -> (GpuAssetStore, DrawList, PrepareReport) {
         let mut store = GpuAssetStore::new();
 
-        let draw_list = {
-            let asset = manager.get_asset(scene_name).expect("the fixture scene should exist");
-            let asset = asset.read().expect("the fixture scene should be readable");
-            let AssetData::SceneAssetType(scene) = asset.get_data() else {
-                panic!("'{scene_name}' is not a scene asset");
-            };
+        let (draw_list, report) = {
+            let scene = loader.get::<SceneAsset>(scene_name).expect("the fixture scene should exist");
+            let graph = SceneGraph::from_asset(&scene);
+            let plan = ScenePlanner::new(loader)
+                .plan(&graph)
+                .expect("the fixture scene should plan");
             let mut ctx = SceneUploadContext::new(
                 UploadContext::new(gpu.device(), gpu.queue(), bindless),
-                manager,
+                loader,
             );
-            store
-                .prepare_scene(&mut ctx, scene)
-                .expect("the fixture scene should prepare")
+            let prepared = store
+                .execute(&mut ctx, &plan)
+                .expect("the fixture scene should prepare");
+            (prepared.draw_list, prepared.report)
         };
 
-        (store, draw_list)
+        (store, draw_list, report)
     }
 
     fn ensure_bound(draw_list: &mut DrawList, gpu: &GpuContext, compute: &ComputePipelineLibrary) {
@@ -369,7 +372,11 @@ mod test {
         let manager = load_assets(&dir);
 
         let (gpu, mut bindless, compute) = setup();
-        let (_store, mut draw_list) = prepare(&gpu, &mut bindless, &manager, "mixed.scene");
+        let (_store, mut draw_list, report) = prepare(&gpu, &mut bindless, &manager, "mixed.scene");
+        assert_eq!(report.notes().count(), 0, "the mixed fixture degrades nothing: {report:?}");
+        assert_eq!(report.rigs.len(), 1);
+        assert_eq!(report.rigs[0].stages, RigStages::MorphThenSkin);
+        assert_eq!(report.clips, 2, "both mixed clips are planned, once");
 
         assert_eq!(draw_list.count(DrawableType::OpaqueSkinned), 1);
         {
@@ -431,7 +438,12 @@ mod test {
         let manager = load_assets(&dir);
 
         let (gpu, mut bindless, compute) = setup();
-        let (_store, mut draw_list) = prepare(&gpu, &mut bindless, &manager, "base.scene");
+        let (_store, mut draw_list, report) = prepare(&gpu, &mut bindless, &manager, "base.scene");
+        assert_eq!(
+            report.notes().count(),
+            1,
+            "a rig without clips renders its rest pose and says so: {report:?}"
+        );
 
         {
             let mesh = &draw_list.get_skinned_meshes()[0];
@@ -464,19 +476,20 @@ mod test {
     }
 
     #[test]
-    fn instances_share_one_clip_catalog() {
+    fn instances_share_one_rig_resolution() {
         let dir = temp_dir("shared");
         save_mixed_fixture(&dir);
         // Overwrite the fixture scene with two nodes referencing the same mesh.
         save_asset(
             &dir,
             "mixed.scene",
-            AssetData::SceneAssetType(scene(&["mixed.skpr", "mixed.skpr"])),
+            scene(&["mixed.skpr", "mixed.skpr"]),
         );
         let manager = load_assets(&dir);
 
         let (gpu, mut bindless, _compute) = setup();
-        let (store, draw_list) = prepare(&gpu, &mut bindless, &manager, "mixed.scene");
+        let (store, draw_list, report) = prepare(&gpu, &mut bindless, &manager, "mixed.scene");
+        assert_eq!(report.notes().count(), 0, "the mixed fixture degrades nothing: {report:?}");
 
         assert_eq!(draw_list.count(DrawableType::OpaqueSkinned), 2);
         assert_eq!(draw_list.animations().player_count(), 2);

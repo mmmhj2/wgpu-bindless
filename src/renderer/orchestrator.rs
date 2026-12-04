@@ -4,14 +4,14 @@ use winit::window::Window;
 
 use crate::{
     asset::{
-        asset_manager::AssetManager,
+        asset_database::AssetDatabase,
         asset_types::scene_asset::SceneAsset,
     }, renderer::{
         context::{
             frame_context::{Backbuffers, FrameContext},
             gpu_context::GpuContext,
             surface_context::SurfaceContext,
-        }, drawable::draw_list::DrawList, pipeline::{
+        }, pipeline::{
             compute_library::ComputePipelineLibrary,
             library::{PipelineLibrary, SceneBindGroupLayouts},
         }, postfx::{
@@ -20,10 +20,11 @@ use crate::{
         }, resources::{
             bindless::BindlessResources,
             camera::CameraManager,
-            gpu_asset_store::{GpuAssetStore, SceneUploadContext},
+            gpu_asset_store::{GpuAssetStore, PrepareError, PreparedScene, SceneUploadContext},
             lighting::LightingManager,
             mesh_layout::MeshLayout,
-        }, scene::context::SceneContext, upload::{context::UploadContext, error::UploadError},
+            scene_plan::ScenePlanner,
+        }, scene::{context::SceneContext, graph::SceneGraph}, upload::context::UploadContext,
     },
 };
 
@@ -164,35 +165,51 @@ impl RenderOrchestrator {
         UploadContext::new(self.gpu.device(), self.gpu.queue(), &mut self.bindless)
     }
 
-    /// Upload every asset a scene references and build its draw list.
+    /// Plan a scene, upload everything it references and build its draw list.
     ///
-    /// Uploaded meshes are stored within the returned [`DrawList`], which 
-    /// holds the per-batch and per-instance GPU state. Only buffers are created
-    /// here: bind groups need a pipeline layout, so they are materialized on
-    /// first use by [`DrawList::ensure_bound`] and
-    /// [`DrawList::ensure_deformation_bound`], which must run before drawing.
-    /// On the other hand, textures stay owned by the store and the bindless
-    /// table, so keeping the store alive may let a second scene reuse them
-    /// instead of re-uploading.
+    /// The scene is first turned into a read-only [`SceneGraph`], then into a
+    /// pure [`ScenePlan`](crate::renderer::resources::scene_plan::ScenePlan)
+    /// (classification, rig resolution, clip selection and every degradation),
+    /// and only then into GPU resources by
+    /// [`GpuAssetStore::execute`](crate::renderer::resources::gpu_asset_store::GpuAssetStore::execute).
+    ///
+    /// The returned [`PreparedScene`] carries the
+    /// [`DrawList`](crate::renderer::drawable::draw_list::DrawList) plus a
+    /// [`PrepareReport`](crate::renderer::resources::scene_plan::PrepareReport)
+    /// describing what was planned and degraded.
+    /// 
+    /// Only buffers and textures are created here. Bind groups need a pipeline
+    /// layout, so they are materialized on first use by
+    /// [`DrawList::ensure_bound`](crate::renderer::drawable::draw_list::DrawList::ensure_bound)
+    /// and
+    /// [`DrawList::ensure_deformation_bound`](crate::renderer::drawable::draw_list::DrawList::ensure_deformation_bound),
+    /// which must run before drawing.
+    /// 
+    /// Textures stay owned by the store and the bindless table, so keeping the
+    /// store alive may let a second scene reuse them instead of re-uploading.
     ///
     /// Errors
     /// ---
-    /// Any [`UploadError`] the individual assets produce are forwarded.
-    /// 
+    /// Fails when the scene cannot be planned (a referenced mesh is missing or
+    /// is not a mesh), or when creating a planned GPU resource fails.
+    ///
     /// Panic
     /// ---
     /// Scene hierarchy validation failure panics directly, as documented in
     /// [`crate::renderer::scene::graph::SceneGraph::from_asset`].
     pub fn prepare_scene(
         &mut self,
-        assets: &AssetManager,
+        assets: &AssetDatabase,
         scene: &SceneAsset,
-    ) -> Result<DrawList, UploadError> {
+    ) -> Result<PreparedScene, PrepareError> {
+        let graph = SceneGraph::from_asset(scene);
+        let plan = ScenePlanner::new(assets).plan(&graph)?;
+
         let mut ctx = SceneUploadContext::new(
             UploadContext::new(self.gpu.device(), self.gpu.queue(), &mut self.bindless),
             assets,
         );
-        self.gpu_assets.prepare_scene(&mut ctx, scene)
+        Ok(self.gpu_assets.execute(&mut ctx, &plan)?)
     }
 
     /// Split the device from the mutable pipeline library.

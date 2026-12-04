@@ -1,19 +1,13 @@
 use crate::{
-    asset::asset_types::AssetKind,
+    asset::error::AssetError,
     renderer::resources::bindless::BindlessError,
 };
 
 #[derive(Debug, thiserror::Error)]
 pub enum UploadError {
-    #[error("asset '{0}' is not loaded")]
-    MissingAsset(String),
-
-    #[error("asset '{name}' holds {actual:?}, but {expected:?} was expected")]
-    WrongKind {
-        name: String,
-        actual: AssetKind,
-        expected: AssetKind,
-    },
+    /// Looking up the asset an upload needs failed (missing or wrong kind).
+    #[error(transparent)]
+    Asset(#[from] AssetError),
 
     #[error("texture '{name}': payload is {actual} bytes, but the layout needs {expected}")]
     TexelSize {
@@ -41,9 +35,6 @@ pub enum UploadError {
 
     #[error("mesh batch has {count} instances, which does not fit in the u32 instance range")]
     TooManyInstances { count: usize },
-
-    #[error("asset '{0}' has a poisoned lock")]
-    AssetLockPoisoned(String),
 
     #[error("morph target asset '{name}' has {count} targets, but the supported range is 1..={max}")]
     MorphTargetCount {
