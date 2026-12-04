@@ -53,7 +53,6 @@ mod test {
             upload::UploadContext,
         },
     };
-    use crate::common;
 
     fn identity() -> [[f32; 4]; 4] {
         [
@@ -101,7 +100,7 @@ mod test {
             for x in 0..width as usize {
                 for lane in 0..4 {
                     let value = row.get(x * 4 + lane).copied().unwrap_or(0.0);
-                    texels.extend_from_slice(&common::f16_bits(value).to_le_bytes());
+                    texels.extend_from_slice(&half::f16::from_f32(value).to_ne_bytes());
                 }
             }
         }

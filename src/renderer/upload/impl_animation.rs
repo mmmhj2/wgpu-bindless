@@ -15,8 +15,7 @@ use crate::{
             gpu_mesh::GpuMorphTargets,
             gpu_type::GpuAssetType,
         },
-    },
-    util::f16::f32_to_f16_bits,
+    }
 };
 
 /// Append one attribute block of a morph target to `deltas`.
@@ -159,7 +158,8 @@ fn base_weight_texture(weights: &[f32], channel_count: usize) -> TextureAsset {
     for x in 0..width as usize {
         for channel in 0..4usize {
             let value = weights.get(x * 4 + channel).copied().unwrap_or(0.0);
-            texels.extend_from_slice(&f32_to_f16_bits(value).to_le_bytes());
+            // WGPU uses native endianness
+            texels.extend_from_slice(&half::f16::from_f32(value).to_ne_bytes());
         }
     }
 

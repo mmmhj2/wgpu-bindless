@@ -529,7 +529,7 @@ impl AnimatedMesh {
 
         let mut immediates = [0u8; 8];
         immediates[..4].copy_from_slice(&texture.to_ne_bytes());
-        immediates[4..].copy_from_slice(&frame.to_le_bytes());
+        immediates[4..].copy_from_slice(&frame.to_ne_bytes());
         immediates
     }
 
@@ -630,7 +630,7 @@ mod test {
         let immediates = AnimatedMesh::skin_immediates(None);
         assert_eq!(u32::from_ne_bytes(immediates[..4].try_into().unwrap()), 0);
         assert_eq!(
-            f32::from_le_bytes(immediates[4..].try_into().unwrap()),
+            f32::from_ne_bytes(immediates[4..].try_into().unwrap()),
             -1.0,
             "a missing joints track must disable joint reads"
         );
@@ -641,6 +641,6 @@ mod test {
         let frame = TrackSample::new(SampledTextureHandle::from_index(7), 1.5);
         let immediates = AnimatedMesh::skin_immediates(Some(frame));
         assert_eq!(u32::from_ne_bytes(immediates[..4].try_into().unwrap()), 7);
-        assert_eq!(f32::from_le_bytes(immediates[4..].try_into().unwrap()), 1.5);
+        assert_eq!(f32::from_ne_bytes(immediates[4..].try_into().unwrap()), 1.5);
     }
 }
