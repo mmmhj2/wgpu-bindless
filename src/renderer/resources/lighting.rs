@@ -1,4 +1,4 @@
-use std::{default, num::NonZero};
+use std::{cell::Cell, default, num::NonZero};
 
 use bytemuck::Zeroable;
 use cgmath::Angle;
@@ -179,7 +179,7 @@ enum LightKind {
 /// Every field is a `vec4` so that the std140/uniform layout matches the Rust
 /// layout without any padding surprises.
 #[repr(C, align(16))]
-#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct GpuLight {
     /// `rgb` = emitted radiance (colour × intensity); `a` = [`LightKind`] as `f32`.
     pub color_kind: [f32; 4],
@@ -198,7 +198,7 @@ pub(crate) struct GpuLight {
 /// the light array.
 /// Must stay in sync with `Lighting` in `bindless_header.wgsl`.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct LightingUniform {
     pub ambient: [f32; 3],
     pub light_count: u32,
@@ -219,14 +219,15 @@ pub(crate) struct LightingUniform {
 ///
 /// The remaining cost is that each `write_buffer` takes a fresh staging
 /// allocation that is only released after the next submission finishes.
-/// 
-/// TODO: add a dirty flag so an unchanged light set skips the per-frame
-/// upload (and its staging allocation) entirely.
 pub struct LightingManager {
     uniform_buffer: wgpu::Buffer,
     bind_group_layout: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
     ambient: [f32; 3],
+    /// Save last lighting uniform to avoid repetitive submission.
+    /// 
+    /// TODO: check cost of derived comparision vs hashing
+    last_uploaded: Cell<Option<LightingUniform>>,
 }
 
 impl LightingManager {
@@ -270,6 +271,7 @@ impl LightingManager {
             bind_group_layout,
             bind_group,
             ambient: [0.0; 3],
+            last_uploaded: Cell::new(None),
         }
     }
 
@@ -286,6 +288,9 @@ impl LightingManager {
     }
 
     /// Upload the current frame's lights, rewriting the whole uniform buffer.
+    ///
+    /// The upload is skipped entirely when the packed uniform (ambient, light
+    /// count and every light included) is equal to the last one written.
     ///
     /// Panics if more than [`MAX_LIGHTS`] lights are supplied.
     pub fn upload_lights(&self, queue: &wgpu::Queue, lights: &[Light]) {
@@ -305,7 +310,12 @@ impl LightingManager {
             *slot = light.to_gpu();
         }
 
+        if self.last_uploaded.get() == Some(uniform) {
+            return;
+        }
+
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
+        self.last_uploaded.replace(Some(uniform));
     }
 }
 
