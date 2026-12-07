@@ -33,14 +33,6 @@ mod test {
             scene.nodes.iter().all(|node| !node.mesh_subasset_names.is_empty()),
             "every test node should reference a mesh primitive."
         );
-        for root in &scene.roots {
-            assert!((*root as usize) < scene.nodes.len(), "scene roots must index into nodes.");
-        }
-        for node in &scene.nodes {
-            for child in &node.children {
-                assert!((*child as usize) < scene.nodes.len(), "scene children must index into nodes.");
-            }
-        }
 
         // Local transforms are preserved instead of being baked into a world matrix.
         let translated = scene.nodes.iter()

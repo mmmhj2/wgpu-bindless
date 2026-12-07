@@ -1,6 +1,8 @@
+mod common;
+
 #[cfg(test)]
 mod test {
-    use std::path::PathBuf;
+    use std::path::Path;
 
     use rust_renderer::asset::{
         asset_loader::AssetLoader,
@@ -14,29 +16,19 @@ mod test {
         importer::gltf_importer::GltfImporter,
     };
 
+    use crate::common;
+
     /// `resource/Fox.glb` (glTF-Sample-Assets, CC0) has one skinned primitive,
     /// one skin with 24 joints and three animations.
     const SOURCE_GLTF: &str = "resource/Fox.glb";
     const JOINT_COUNT: usize = 24;
     const ANIMATION_COUNT: usize = 3;
 
-    /// Copy the skinned test model into an isolated temp workspace.
-    ///
-    /// Importers persist assets next to their source, so copying the source
-    /// keeps generated `*.asset` files out of `resource/`.
-    fn temp_workspace(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("rust_renderer_skinned_{name}"));
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir).ok();
-        }
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::copy(SOURCE_GLTF, dir.join("Fox.glb")).unwrap();
-        dir
-    }
-
     #[test]
     fn imports_skin_and_skinned_primitive() {
-        let dir = temp_workspace("import");
+        let dir = common::create_temp_workspace("skinned_import", |dir: &Path| {
+            std::fs::copy(SOURCE_GLTF, dir.join("Fox.glb")).unwrap();
+        });
         let glb = dir.join("Fox.glb");
         let mut loader = AssetLoader::new();
         loader.import(GltfImporter::new(&glb)).expect("skinned glTF import should succeed");
@@ -88,7 +80,9 @@ mod test {
 
     #[test]
     fn scene_node_references_the_skinned_primitive() {
-        let dir = temp_workspace("scene");
+        let dir = common::create_temp_workspace("skinned_scene", |dir: &Path| {
+            std::fs::copy(SOURCE_GLTF, dir.join("Fox.glb")).unwrap();
+        });
         let glb = dir.join("Fox.glb");
         let mut loader = AssetLoader::new();
         loader.import(GltfImporter::new(&glb)).expect("skinned glTF import should succeed");
@@ -108,7 +102,9 @@ mod test {
 
     #[test]
     fn skinned_only_mesh_does_not_emit_a_static_variant() {
-        let dir = temp_workspace("no_static");
+        let dir = common::create_temp_workspace("skinned_no_static", |dir: &Path| {
+            std::fs::copy(SOURCE_GLTF, dir.join("Fox.glb")).unwrap();
+        });
         let glb = dir.join("Fox.glb");
         let mut loader = AssetLoader::new();
         loader.import(GltfImporter::new(&glb)).expect("skinned glTF import should succeed");
@@ -123,7 +119,9 @@ mod test {
 
     #[test]
     fn skinned_assets_roundtrip_through_disk() {
-        let dir = temp_workspace("roundtrip");
+        let dir = common::create_temp_workspace("skinned_roundtrip", |dir: &Path| {
+            std::fs::copy(SOURCE_GLTF, dir.join("Fox.glb")).unwrap();
+        });
         let glb = dir.join("Fox.glb");
         {
             let mut loader = AssetLoader::new();
@@ -157,7 +155,9 @@ mod test {
 
     #[test]
     fn imports_baked_animations() {
-        let dir = temp_workspace("animations");
+        let dir = common::create_temp_workspace("skinned_animations", |dir: &Path| {
+            std::fs::copy(SOURCE_GLTF, dir.join("Fox.glb")).unwrap();
+        });
         let glb = dir.join("Fox.glb");
         let mut loader = AssetLoader::new();
         loader.import(GltfImporter::new(&glb)).expect("skinned glTF import should succeed");
@@ -242,7 +242,9 @@ mod test {
 
     #[test]
     fn baked_matrices_deform_the_rest_pose_plausibly() {
-        let dir = temp_workspace("deform");
+        let dir = common::create_temp_workspace("skinned_deform", |dir: &Path| {
+            std::fs::copy(SOURCE_GLTF, dir.join("Fox.glb")).unwrap();
+        });
         let glb = dir.join("Fox.glb");
         let mut loader = AssetLoader::new();
         loader.import(GltfImporter::new(&glb)).expect("skinned glTF import should succeed");

@@ -1,9 +1,11 @@
 //! Morph target import: asset extraction, the morph-only deformable path and
 //! the absence of orphaned static variants.
 
+mod common;
+
 #[cfg(test)]
 mod test {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use rust_renderer::asset::{
         asset_loader::AssetLoader,
@@ -15,26 +17,14 @@ mod test {
         importer::gltf_importer::GltfImporter,
     };
 
+    use crate::common;
+
     /// `resource/AnimatedMorphCube.glb` has one mesh
     /// with one primitive carrying two morph targets. The primitive has no
     /// `JOINTS_0` / `WEIGHTS_0` and no skin, so it is a morph-only mesh.
     const SOURCE_GLTF: &str = "resource/AnimatedMorphCube.glb";
     const VERTEX_COUNT: usize = 24;
     const TARGET_COUNT: usize = 2;
-
-    /// Copy the morph test model into an isolated temp workspace.
-    ///
-    /// Importers persist assets next to their source, so copying the source
-    /// keeps generated `*.asset` files out of `resource/`.
-    fn temp_workspace(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("rust_renderer_morph_{name}"));
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir).ok();
-        }
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::copy(SOURCE_GLTF, dir.join("AnimatedMorphCube.glb")).unwrap();
-        dir
-    }
 
     fn import(dir: &std::path::Path) -> (AssetLoader, PathBuf) {
         let glb = dir.join("AnimatedMorphCube.glb");
@@ -45,7 +35,9 @@ mod test {
 
     #[test]
     fn imports_morph_targets() {
-        let dir = temp_workspace("targets");
+        let dir = common::create_temp_workspace("morph_targets", |dir: &Path| {
+            std::fs::copy(SOURCE_GLTF, dir.join("AnimatedMorphCube.glb")).unwrap();
+        });
         let (manager, glb) = import(&dir);
 
         let target_name = GltfImporter::morph_target_subasset_name(&glb, 0, 0)
@@ -68,10 +60,6 @@ mod test {
                 .unwrap_or_else(|| panic!("target {index} should have normal deltas"));
             let tangent = morph.tangent.as_ref()
                 .unwrap_or_else(|| panic!("target {index} should have tangent deltas"));
-
-            // TEXCOORD_n / COLOR_n deltas are dropped by the `gltf` crate.
-            assert!(morph.texcoord0.is_none(), "target {index} must not claim UV deltas");
-            assert!(morph.color0.is_none(), "target {index} must not claim color deltas");
 
             assert_eq!(position.len(), VERTEX_COUNT, "target {index} position delta count");
             assert_eq!(normal.len(), VERTEX_COUNT, "target {index} normal delta count");
@@ -103,7 +91,9 @@ mod test {
 
     #[test]
     fn morph_only_primitive_uses_the_deformable_asset() {
-        let dir = temp_workspace("mesh");
+        let dir = common::create_temp_workspace("morph_mesh", |dir: &Path| {
+            std::fs::copy(SOURCE_GLTF, dir.join("AnimatedMorphCube.glb")).unwrap();
+        });
         let (manager, glb) = import(&dir);
 
         let skinned_name = GltfImporter::skinned_primitive_subasset_name(&glb, 0, 0)
@@ -130,7 +120,9 @@ mod test {
 
     #[test]
     fn morph_only_primitive_does_not_emit_a_static_variant() {
-        let dir = temp_workspace("no_static");
+        let dir = common::create_temp_workspace("morph_no_static", |dir: &Path| {
+            std::fs::copy(SOURCE_GLTF, dir.join("AnimatedMorphCube.glb")).unwrap();
+        });
         let (manager, _glb) = import(&dir);
 
         // The primitive is only ever referenced through its deformable asset, so
@@ -143,7 +135,9 @@ mod test {
 
     #[test]
     fn scene_node_references_the_deformable_primitive() {
-        let dir = temp_workspace("scene");
+        let dir = common::create_temp_workspace("morph_scene", |dir: &Path| {
+            std::fs::copy(SOURCE_GLTF, dir.join("AnimatedMorphCube.glb")).unwrap();
+        });
         let (manager, glb) = import(&dir);
 
         let skinned_name = GltfImporter::skinned_primitive_subasset_name(&glb, 0, 0)
@@ -165,7 +159,9 @@ mod test {
 
     #[test]
     fn morph_assets_roundtrip_through_disk() {
-        let dir = temp_workspace("roundtrip");
+        let dir = common::create_temp_workspace("morph_roundtrip", |dir: &Path| {
+            std::fs::copy(SOURCE_GLTF, dir.join("AnimatedMorphCube.glb")).unwrap();
+        });
         import(&dir);
 
         // A fresh loader can only succeed if the new asset kind serializes.

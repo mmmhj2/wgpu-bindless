@@ -1,9 +1,11 @@
 //! Morph weight baking: weight texture layout, sampling against a CPU
 //! reference, and the clip identity shared by every track of one animation.
 
+mod common;
+
 #[cfg(test)]
 mod test {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use rust_renderer::asset::{
         asset_loader::AssetLoader,
@@ -14,25 +16,13 @@ mod test {
         importer::gltf_importer::GltfImporter,
     };
 
+    use crate::common;
+
     /// `resource/AnimatedMorphCube.glb`: Morph only, no skin
     const SOURCE_GLTF: &str = "resource/AnimatedMorphCube.glb";
     /// `resource/Fox.glb` : Skin only, no morph.
     const FOX_GLTF: &str = "resource/Fox.glb";
     const TARGET_COUNT: usize = 2;
-
-    fn temp_workspace(source: &str, name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("rust_renderer_bake_{name}"));
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir).ok();
-        }
-        std::fs::create_dir_all(&dir).unwrap();
-
-        let file_name = std::path::Path::new(source)
-            .file_name()
-            .expect("source should have a file name");
-        std::fs::copy(source, dir.join(file_name)).unwrap();
-        dir
-    }
 
     fn import(dir: &std::path::Path, file_name: &str) -> (AssetLoader, PathBuf) {
         let glb = dir.join(file_name);
@@ -110,7 +100,9 @@ mod test {
 
     #[test]
     fn bakes_morph_weight_texture() {
-        let dir = temp_workspace(SOURCE_GLTF, "texture");
+        let dir = common::create_temp_workspace("bake_texture", |dir: &Path| {
+            std::fs::copy(SOURCE_GLTF, dir.join("AnimatedMorphCube.glb")).unwrap();
+        });
         let (manager, glb) = import(&dir, "AnimatedMorphCube.glb");
         let (times, keyframes, duration) = cpu_weights(&glb);
 
@@ -201,7 +193,9 @@ mod test {
 
     #[test]
     fn weights_only_animation_has_no_joint_track() {
-        let dir = temp_workspace(SOURCE_GLTF, "no_skeletal");
+        let dir = common::create_temp_workspace("bake_no_skeletal", |dir: &Path| {
+            std::fs::copy(SOURCE_GLTF, dir.join("AnimatedMorphCube.glb")).unwrap();
+        });
         let (manager, glb) = import(&dir, "AnimatedMorphCube.glb");
 
         // `classify_animation` reports no skin for a weights-only animation, so
@@ -232,7 +226,9 @@ mod test {
 
     #[test]
     fn skeletal_tracks_carry_the_clip_source() {
-        let dir = temp_workspace(FOX_GLTF, "fox");
+        let dir = common::create_temp_workspace("bake_fox", |dir: &Path| {
+            std::fs::copy(FOX_GLTF, dir.join("Fox.glb")).unwrap();
+        });
         let (manager, glb) = import(&dir, "Fox.glb");
 
         for animation_index in 0..3 {

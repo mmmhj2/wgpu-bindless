@@ -4,10 +4,13 @@
 //! list wires the morph stage and its per-instance buffers, and three morphing
 //! dispatches run through the real compute pipeline. No window is involved.
 
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod common;
+
 #[cfg(test)]
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod test {
-    use std::path::PathBuf;
+    use std::path::Path;
 
     use rust_renderer::{
         asset::{
@@ -37,22 +40,10 @@ mod test {
         },
     };
 
+    use crate::common;
+
     const SOURCE_GLTF: &str = "resource/AnimatedMorphCube.glb";
     const FRAME_SECONDS: f32 = 1.0 / 30.0;
-
-    /// Copy the morph test model into an isolated temp workspace.
-    ///
-    /// Importers persist assets next to their source; `resource/` is shared with
-    /// other tests, so the model is imported from a temp copy.
-    fn temp_workspace() -> PathBuf {
-        let dir = std::env::temp_dir().join("rust_renderer_morph_rendering");
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir).expect("failed to remove old temp dir");
-        }
-        std::fs::create_dir(&dir).expect("failed to create new temp dir");
-        std::fs::copy(SOURCE_GLTF, dir.join("AnimatedMorphCube.glb")).unwrap();
-        dir
-    }
 
     fn setup() -> (GpuContext, BindlessResources, ComputePipelineLibrary) {
         let mut gpu = GpuContext::new();
@@ -124,7 +115,9 @@ mod test {
 
     #[test]
     fn morph_rendering_test() {
-        let dir = temp_workspace();
+        let dir = common::create_temp_workspace("morph_rendering", |dir: &Path| {
+            std::fs::copy(SOURCE_GLTF, dir.join("AnimatedMorphCube.glb")).unwrap();
+        });
         let glb = dir.join("AnimatedMorphCube.glb");
         let mut assets = AssetLoader::new();
         assets.import(GltfImporter::new(&glb)).expect("morph glTF import should succeed");

@@ -1,6 +1,8 @@
+mod common;
+
 #[cfg(test)]
 mod test {
-    use std::path::PathBuf;
+    use std::path::Path;
 
     use rust_renderer::asset::{
         asset_loader::AssetLoader,
@@ -11,17 +13,9 @@ mod test {
         importer::gltf_importer::GltfImporter,
     };
 
-    const SOURCE_GLTF: &str = "resource/test_mrao.gltf";
+    use crate::common;
 
-    fn temp_workspace(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("rust_renderer_mrao_{name}"));
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir).ok();
-        }
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::copy(SOURCE_GLTF, dir.join("test_mrao.gltf")).unwrap();
-        dir
-    }
+    const SOURCE_GLTF: &str = "resource/test_mrao.gltf";
 
     fn mrao_texels(loader: &AssetLoader, name: &str) -> Vec<u8> {
         let texture = loader.get::<TextureAsset>(name)
@@ -37,7 +31,9 @@ mod test {
 
     #[test]
     fn imports_all_supported_mrao_combinations() {
-        let dir = temp_workspace("combinations");
+        let dir = common::create_temp_workspace("mrao_combinations", |dir: &Path| {
+            std::fs::copy(SOURCE_GLTF, dir.join("test_mrao.gltf")).unwrap();
+        });
         let gltf = dir.join("test_mrao.gltf");
         let mut manager = AssetLoader::new();
         manager.import(GltfImporter::new(&gltf)).expect("import should succeed");
@@ -102,7 +98,9 @@ mod test {
     /// textures the renderer samples, so they are not persisted on their own.
     #[test]
     fn deduplicates_mrao_assets_and_skips_raw_source_textures() {
-        let dir = temp_workspace("dedup");
+        let dir = common::create_temp_workspace("mrao_dedup", |dir: &Path| {
+            std::fs::copy(SOURCE_GLTF, dir.join("test_mrao.gltf")).unwrap();
+        });
         let gltf = dir.join("test_mrao.gltf");
         let mut manager = AssetLoader::new();
         manager.import(GltfImporter::new(&gltf)).expect("import should succeed");

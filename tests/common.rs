@@ -71,3 +71,21 @@ pub fn run_windowed<RState: RendererState + 'static>(max_frames: u32) -> Option<
     Some(app.frames_rendered())
 }
 
+/// Create a temporary workspace and then execute a function.
+///
+/// The directory created will be named `rust_renderer_{suffix}`. The path to
+/// the new directory will be passed into `func` as the argument.
+pub fn create_temp_workspace<T>(suffix: &str, func: T) -> std::path::PathBuf
+where
+    T: FnOnce(&std::path::Path),
+{
+    let dir = std::env::temp_dir().join(format!("rust_renderer_{suffix}"));
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).ok();
+    }
+    std::fs::create_dir_all(&dir).unwrap();
+
+    func(&dir);
+    dir
+}
+

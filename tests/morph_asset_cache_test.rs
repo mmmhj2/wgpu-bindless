@@ -1,10 +1,12 @@
 //! Headless GPU tests for the morph target cache: deduplication across instances,
 //! the layout/delta upload shape and the base-weight allocation policy.
 
+mod common;
+
 #[cfg(test)]
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod test {
-    use std::{num::NonZeroU32, path::PathBuf};
+    use std::{num::NonZeroU32, path::Path};
 
     use rust_renderer::{
         asset::{
@@ -28,20 +30,11 @@ mod test {
         },
     };
 
+    use crate::common;
+
     /// `resource/AnimatedMorphCube.glb` has one morph-only primitive with two
     /// targets and `mesh.weights = [0, 0]`.
     const SOURCE_GLTF: &str = "resource/AnimatedMorphCube.glb";
-
-    /// TODO: extract this into a new common.rs function
-    fn temp_workspace() -> PathBuf {
-        let dir = std::env::temp_dir().join("rust_renderer_morph_cache");
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir).expect("failed to remove old temp dir");
-        }
-        std::fs::create_dir(&dir).expect("failed to create new temp dir");
-        std::fs::copy(SOURCE_GLTF, dir.join("AnimatedMorphCube.glb")).unwrap();
-        dir
-    }
 
     fn setup() -> (GpuContext, BindlessResources) {
         let mut gpu = GpuContext::new();
@@ -98,7 +91,9 @@ mod test {
 
     #[test]
     fn shared_morph_target_is_uploaded_once() {
-        let dir = temp_workspace();
+        let dir = common::create_temp_workspace("morph_cache", |dir: &Path| {
+            std::fs::copy(SOURCE_GLTF, dir.join("AnimatedMorphCube.glb")).unwrap();
+        });
         let glb = dir.join("AnimatedMorphCube.glb");
         let mut assets = AssetLoader::new();
         assets.import(GltfImporter::new(&glb)).expect("morph glTF import should succeed");
@@ -174,7 +169,7 @@ mod test {
             "non-zero base weights must allocate the one-row texture"
         );
         // Layout table: 1 channel count + 8 attribute masks + 8 * 5 offsets,
-        // mirroring `MorphLayout` in `gpu_vertex_morph.wgsl`.
+        // mirroring `MorphLayout` in `gpu_vertex_morph_unified.wgsl`.
         let layout_words = 1 + 8 + 8 * 5;
         assert_eq!(uploaded.layout.size(), layout_words * 4, "the layout must match the WGSL struct");
     }

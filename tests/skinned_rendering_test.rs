@@ -10,7 +10,7 @@ mod common;
 #[cfg(test)]
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod test {
-    use std::{path::PathBuf, sync::Arc};
+    use std::{path::Path, sync::Arc};
     use rust_renderer::{
         asset::{
             asset_loader::AssetLoader,
@@ -36,20 +36,6 @@ mod test {
     /// Playback time fed to the skinning pass on each frame.
     const PLAYBACK_SECONDS_PER_FRAME: f32 = 0.1;
 
-    /// Copy the skinned test model into an isolated temp workspace.
-    ///
-    /// Importers persist assets next to their source and `resource/` is not
-    /// writable from tests, so the model is imported from a temp copy.
-    fn temp_workspace() -> PathBuf {
-        let dir = std::env::temp_dir().join("rust_renderer_skinned_rendering");
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir).ok();
-        }
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::copy("resource/Fox.glb", dir.join("Fox.glb")).unwrap();
-        dir
-    }
-
     pub struct State {
         orchestrator: RenderOrchestrator,
         draw_list: DrawList,
@@ -63,7 +49,9 @@ mod test {
         async fn new(window: Arc<Window>) -> Self {
             let mut orchestrator = RenderOrchestrator::new(window, RendererConfig::default()).await;
 
-            let dir = temp_workspace();
+            let dir = common::create_temp_workspace("skinned_rendering", |dir: &Path| {
+                std::fs::copy("resource/Fox.glb", dir.join("Fox.glb")).unwrap();
+            });
             let glb = dir.join("Fox.glb");
             let mut loader = AssetLoader::new();
             loader.import(GltfImporter::new(&glb)).expect("import should succeed");

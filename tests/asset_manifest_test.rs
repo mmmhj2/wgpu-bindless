@@ -1,6 +1,8 @@
+mod common;
+
 #[cfg(test)]
 mod test {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use rust_renderer::asset::{
         asset_loader::AssetLoader,
@@ -9,26 +11,15 @@ mod test {
         importer::gltf_importer::GltfImporter,
     };
 
-    const SOURCE_GLTF: &str = "resource/test_two_cubes.glb";
+    use crate::common;
 
-    /// Create an isolated temp workspace containing a copy of the test glTF.
-    ///
-    /// Importers write assets next to their source, so copying the source keeps
-    /// generated `*.asset` files out of `resource/` (and avoids loading the
-    /// large skybox assets).
-    fn temp_workspace(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("rust_renderer_manifest_{name}"));
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir).ok();
-        }
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::copy(SOURCE_GLTF, dir.join("test_two_cubes.glb")).unwrap();
-        dir
-    }
+    const SOURCE_GLTF: &str = "resource/test_two_cubes.glb";
 
     #[test]
     fn load_directory_loads_persisted_assets() {
-        let dir = temp_workspace("load_directory");
+        let dir = common::create_temp_workspace("manifest_load_directory", |dir: &Path| {
+            std::fs::copy(SOURCE_GLTF, dir.join("test_two_cubes.glb")).unwrap();
+        });
         let glb = dir.join("test_two_cubes.glb");
 
         // First manager imports, which persists the assets to the workspace.
@@ -52,7 +43,9 @@ mod test {
 
     #[test]
     fn ensure_entry_reimports_then_is_fresh() {
-        let dir = temp_workspace("ensure_fresh");
+        let dir = common::create_temp_workspace("manifest_ensure_fresh", |dir: &Path| {
+            std::fs::copy(SOURCE_GLTF, dir.join("test_two_cubes.glb")).unwrap();
+        });
         let glb = dir.join("test_two_cubes.glb");
         let mut loader = AssetLoader::new();
 
@@ -69,7 +62,9 @@ mod test {
 
     #[test]
     fn ensure_entry_reimports_when_output_missing() {
-        let dir = temp_workspace("ensure_missing");
+        let dir = common::create_temp_workspace("manifest_ensure_missing", |dir: &Path| {
+            std::fs::copy(SOURCE_GLTF, dir.join("test_two_cubes.glb")).unwrap();
+        });
         let glb = dir.join("test_two_cubes.glb");
         let mut loader = AssetLoader::new();
 
@@ -83,7 +78,9 @@ mod test {
 
     #[test]
     fn manifest_roundtrip_records_outputs_and_refreshes() {
-        let dir = temp_workspace("manifest");
+        let dir = common::create_temp_workspace("manifest_roundtrip", |dir: &Path| {
+            std::fs::copy(SOURCE_GLTF, dir.join("test_two_cubes.glb")).unwrap();
+        });
         let glb = dir.join("test_two_cubes.glb");
         let manifest_path = dir.join("import_manifest.ff");
 
@@ -109,7 +106,9 @@ mod test {
 
     #[test]
     fn load_directory_skips_unreadable_files() {
-        let dir = temp_workspace("load_dir_corrupt");
+        let dir = common::create_temp_workspace("manifest_load_dir_corrupt", |dir: &Path| {
+            std::fs::copy(SOURCE_GLTF, dir.join("test_two_cubes.glb")).unwrap();
+        });
         let glb = dir.join("test_two_cubes.glb");
         {
             let mut loader = AssetLoader::new();
