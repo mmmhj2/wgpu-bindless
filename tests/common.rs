@@ -1,8 +1,9 @@
-//! Helpers shared by the skeletal animation integration tests.
+//! Helpers shared by tests.
 
+// Silence the warning as some methods are not used for all cases
 #![allow(dead_code)]
 
-use std::num::NonZero;
+use std::{num::NonZero, path::PathBuf};
 
 use rust_renderer::{app::{DefaultAppHandler, build_event_loop}, asset::asset_types::texture_asset::{
     Sampler, TexelData, TextureAsset, TextureDimension, TextureFormat,
@@ -71,19 +72,34 @@ pub fn run_windowed<RState: RendererState + 'static>(max_frames: u32) -> Option<
     Some(app.frames_rendered())
 }
 
+#[cfg(target_os="windows")]
+fn get_temp_dir() -> PathBuf {
+    // Route to LocalLow to avoid integrity problems.
+    std::path::PathBuf::from(std::env::var("USERPROFILE").expect("USERPROFILE envvar should be present"))
+        .join("AppData")
+        .join("LocalLow")
+        .join("Temp")
+}
+
+#[cfg(not(target_os="windows"))]
+fn get_temp_dir() -> PathBuf {
+    std::env::temp_dir()
+}
+
 /// Create a temporary workspace and then execute a function.
 ///
 /// The directory created will be named `rust_renderer_{suffix}`. The path to
 /// the new directory will be passed into `func` as the argument.
-pub fn create_temp_workspace<T>(suffix: &str, func: T) -> std::path::PathBuf
+pub fn create_temp_workspace<T>(suffix: &str, func: T) -> PathBuf
 where
     T: FnOnce(&std::path::Path),
 {
-    let dir = std::env::temp_dir().join(format!("rust_renderer_{suffix}"));
+    // TODO: use a better crate and avoid reinventing the wheel.
+    let dir = get_temp_dir().join(format!("rust_renderer_{suffix}"));
     if dir.exists() {
         std::fs::remove_dir_all(&dir).ok();
     }
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&dir).expect(format!("failed to create directory {}", dir.to_string_lossy()).as_str());
 
     func(&dir);
     dir

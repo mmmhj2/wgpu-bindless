@@ -1,3 +1,5 @@
+mod common;
+
 #[cfg(test)]
 mod test {
     use std::path::{Path, PathBuf};
@@ -13,6 +15,8 @@ mod test {
         },
         provenance::{AssetTypeStamp, ImportProvenance, SourceFingerprint},
     };
+
+    use crate::common;
 
     const GLTF_PATH: &str = "resource/test_two_cubes.glb";
     const IMAGE_PATH: &str = "resource/skybox/back.jpg";
@@ -108,8 +112,7 @@ mod test {
     /// importer id/version and sources are unchanged.
     #[test]
     fn stale_when_asset_type_schema_version_mismatches() {
-        let dir = std::env::temp_dir().join("rust_renderer_type_schema");
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = common::create_temp_workspace("type_schema", |_| {});
         let path = dir.join("source.bin");
         std::fs::write(&path, b"data").unwrap();
         let source = SourceFingerprint::of(&path).expect("fingerprint should succeed");
@@ -141,8 +144,7 @@ mod test {
     /// Fast path is size-only; the authoritative check is the BLAKE3 hash.
     #[test]
     fn fingerprint_detects_size_and_same_size_content_changes() {
-        let dir = std::env::temp_dir().join("rust_renderer_phase1_fingerprint");
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = common::create_temp_workspace("phase1_fingerprint", |_| {});
         let path: PathBuf = dir.join("source.bin");
 
         std::fs::write(&path, b"hello world").unwrap();

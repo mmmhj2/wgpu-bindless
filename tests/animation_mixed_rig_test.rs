@@ -11,7 +11,6 @@
 //! so the tests plan and execute them exactly like a scene loaded from disk
 //! (`ScenePlanner::plan` + `GpuAssetStore::execute`).
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
 mod common;
 
 #[cfg(test)]
@@ -19,25 +18,17 @@ mod common;
 mod test {
     use std::{
         num::NonZero,
-        path::{Path, PathBuf},
+        path::Path,
     };
 
     use rust_renderer::{
         asset::{
-            asset_loader::AssetLoader,
-            asset_types::{
-                animation_asset::{
+            asset_loader::AssetLoader, asset_types::{
+                Asset, AssetMetadata, ConcreteAssetType, animation_asset::{
                     AnimationAsset, BakedTrack, MorphTarget, VertexMorphTargetAsset,
-                },
-                scene_asset::{SceneAsset, SceneNodeAsset},
-                skin_asset::{SkinAsset, SkinJoint},
-                deformable_mesh_asset::DeformableMeshAsset,
-                static_mesh_asset::{StaticMeshAsset, StaticMeshMaterial},
-                texture_asset::{Sampler, TexelData, TextureAsset, TextureDimension, TextureFormat},
-                Asset, AssetMetadata, ConcreteAssetType,
+                }, deformable_mesh_asset::{DeformableMeshAsset, SkinningBuffers}, scene_asset::{SceneAsset, SceneNodeAsset}, skin_asset::{SkinAsset, SkinJoint}, static_mesh_asset::{StaticMeshAsset, StaticMeshMaterial}, texture_asset::{Sampler, TexelData, TextureAsset, TextureDimension, TextureFormat},
             },
-        },
-        renderer::{
+        }, renderer::{
             context::gpu_context::GpuContext,
             drawable::{
                 draw_list::{DrawList, DrawableType},
@@ -56,6 +47,8 @@ mod test {
         },
     };
 
+    use crate::common;
+
     fn identity() -> [[f32; 4]; 4] {
         [
             [1.0, 0.0, 0.0, 0.0],
@@ -63,16 +56,6 @@ mod test {
             [0.0, 0.0, 1.0, 0.0],
             [0.0, 0.0, 0.0, 1.0],
         ]
-    }
-
-    /// Unique temp directory per test: these tests run in parallel.
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("rust_renderer_mixed_rig_{name}"));
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir).expect("failed to clear the previous fixture");
-        }
-        std::fs::create_dir_all(&dir).expect("failed to create the fixture directory");
-        dir
     }
 
     fn save_asset<T: ConcreteAssetType>(dir: &Path, name: &str, data: T) {
@@ -198,10 +181,10 @@ mod test {
                 skin: Some("mixed.skin".into()),
                 morph_target: Some("mixed.morphtgt".into()),
                 restpose: restpose([0.0, 0.0, 0.0]),
-                skinning: Some((
-                    vec![[0; 4]],
-                    vec![[1.0, 0.0, 0.0, 0.0]],
-                )),
+                skinning: Some(SkinningBuffers{
+                   indices: vec![[0; 4]],
+                   weights: vec![[1.0, 0.0, 0.0, 0.0]],
+                }),
             },
         );
         save_asset(
@@ -367,8 +350,7 @@ mod test {
 
     #[test]
     fn mixed_rig_neutralizes_the_missing_track() {
-        let dir = temp_dir("neutral");
-        save_mixed_fixture(&dir);
+        let dir = common::create_temp_workspace("animation_mixed_neutral", |dir| { save_mixed_fixture(dir) });
         let manager = load_assets(&dir);
 
         let (gpu, mut bindless, compute) = setup();
@@ -433,8 +415,7 @@ mod test {
 
     #[test]
     fn base_weights_are_used_without_a_clip() {
-        let dir = temp_dir("base");
-        save_base_weight_fixture(&dir);
+        let dir = common::create_temp_workspace("animation_mixed_base", |dir| save_base_weight_fixture(dir));
         let manager = load_assets(&dir);
 
         let (gpu, mut bindless, compute) = setup();
@@ -477,14 +458,15 @@ mod test {
 
     #[test]
     fn instances_share_one_rig_resolution() {
-        let dir = temp_dir("shared");
-        save_mixed_fixture(&dir);
-        // Overwrite the fixture scene with two nodes referencing the same mesh.
-        save_asset(
-            &dir,
-            "mixed.scene",
-            scene(&["mixed.skpr", "mixed.skpr"]),
-        );
+        let dir = common::create_temp_workspace("animation_mixed_shared", |dir| {
+            save_mixed_fixture(&dir);
+            save_asset(
+                &dir,
+                "mixed.scene",
+                scene(&["mixed.skpr", "mixed.skpr"]),
+            );
+        });
+        
         let manager = load_assets(&dir);
 
         let (gpu, mut bindless, _compute) = setup();
