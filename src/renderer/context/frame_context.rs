@@ -11,7 +11,17 @@ pub struct Backbuffers {
     #[allow(dead_code)]
     color: Option<wgpu::Texture>,
     depth_format: wgpu::TextureFormat,
-    depth: Option<wgpu::Texture>
+    depth: Option<DepthBackbuffer>,
+}
+
+/// The depth back buffer together with its cached view.
+///
+/// The view is created once per (re)sized texture and only cloned into each
+/// frame, so frame acquisition no longer allocates a new view object every
+/// frame.
+struct DepthBackbuffer {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
 }
 
 pub struct FrameContext {
@@ -34,38 +44,36 @@ impl Backbuffers{
         // If color surface returns successfully, size is always correct.
         let size = surface_context.get_current_size().expect("size should be ready for surface");
         
-        let needs_recreation = if let Some(t) = &self.depth {
-            let (width, height) = (t.size().width, t.size().height);
+        let needs_recreation = if let Some(depth) = &self.depth {
+            let (width, height) = (depth.texture.size().width, depth.texture.size().height);
             !(width == size.0.get() && height == size.1.get())
         } else {
             true
         };
 
         if needs_recreation {
-            // TODO: the depth texture is missing `TEXTURE_BINDING` usage. The
-            // PostFx stack already routes it as a `PostFxInput::Depth` input,
-            // so the first pass that declares `requires: [Depth]` will fail
-            // binding validation. Add the usage flag, and note that
-            // `Depth32Float` is non-filterable: consuming passes must declare
+            // The texture carries `TEXTURE_BINDING` so passes can sample the
+            // depth buffer through `PostFxInput::Depth`. `Depth32Float` is
+            // non-filterable: consuming passes must declare
             // `filterable: false` in their bind group layouts.
-            self.depth = Some(device.create_texture(&wgpu::TextureDescriptor{
+            let texture = device.create_texture(&wgpu::TextureDescriptor{
                 label: Some("depth backbuffer"),
                 size: wgpu::Extent3d { width: size.0.into(), height: size.1.into(), depth_or_array_layers: 1 },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: self.depth_format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[self.depth_format],
-            }))
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            self.depth = Some(DepthBackbuffer { texture, view });
         };
 
-        // TODO: the depth view is re-created every frame; cache it next to
-        // the texture and rebuild only on resize.
         Some(FrameContext {
             surface_texture: color_surface,
             color: color_view,
-            depth: self.depth.as_ref().expect("depth texture should be ready").create_view(&wgpu::TextureViewDescriptor{..Default::default()}),
+            depth: self.depth.as_ref().expect("depth texture should be ready").view.clone(),
             size
         })
     }
