@@ -8,7 +8,7 @@ use crate::{
             library::PipelineLibrary,
             pbr_material::PBRMaterial,
             vertex_streams::{
-                SlotBuffers, VertexAttribute, VertexBindingPlan, VertexStreamsDescriptor,
+                VertexSlotBuffers, VertexAttribute, VertexBindingPlan, VertexStreamsDescriptor,
             },
         },
         resources::{
@@ -45,7 +45,7 @@ pub struct ImmediateMeshBuilder {
 pub struct ImmediateMesh {
     vertex_count  : u32,
     streams       : VertexStreamsDescriptor,
-    slot_buffers  : SlotBuffers,
+    slot_buffers  : VertexSlotBuffers,
     material      : PBRMaterial,
     bind_group    : wgpu::BindGroup,
     /// Draw state materialized by `ensure_pipelines`.
@@ -56,7 +56,7 @@ impl ImmediateMesh {
     fn new(
         vertex_count: u32,
         streams: VertexStreamsDescriptor,
-        slot_buffers: SlotBuffers,
+        slot_buffers: VertexSlotBuffers,
         material: PBRMaterial,
         bind_group: wgpu::BindGroup,
     ) -> Self {
@@ -149,7 +149,7 @@ impl ImmediateMeshBuilder {
     pub fn commit(self, device: &wgpu::Device, queue: &wgpu::Queue, bindings: &dyn ModelMatrixBindingSource) -> ImmediateMesh {
         let streams = self.streams();
 
-        let slot_buffers: SlotBuffers = std::array::from_fn(|slot| {
+        let slot_buffers: VertexSlotBuffers = std::array::from_fn(|slot| {
             let attribute = VertexAttribute::ALL[slot];
             let used = match attribute {
                 VertexAttribute::Position => true,

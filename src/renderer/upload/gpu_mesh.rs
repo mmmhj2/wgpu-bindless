@@ -3,7 +3,7 @@ use std::num::NonZero;
 use crate::{
     asset::asset_types::animation_asset::MAX_MORPH_TARGETS,
     renderer::{
-        pipeline::vertex_streams::{SlotBuffers, VertexStreamsDescriptor},
+        pipeline::vertex_streams::{VertexSlotBuffers, VertexStreamsDescriptor},
         resources::bindless::SampledTextureHandle,
     },
 };
@@ -19,7 +19,7 @@ pub struct GpuStaticMesh {
     /// Which slots carry real vertex data.
     pub streams: VertexStreamsDescriptor,
     /// Real-or-dummy buffer per attribute slot, in canonical attribute order.
-    pub slot_buffers: SlotBuffers,
+    pub slot_buffers: VertexSlotBuffers,
     pub index_buffer: Option<wgpu::Buffer>,
     pub vertex_draw_count: u32,
 }
@@ -38,7 +38,7 @@ pub struct GpuSkinnedMesh {
     /// Always the full descriptor. Asserted at upload.
     pub streams: VertexStreamsDescriptor,
     /// Full per-attribute rest-pose streams, in canonical attribute order.
-    pub restpose_slot_buffers: SlotBuffers,
+    pub restpose_slot_buffers: VertexSlotBuffers,
     /// Bone indices, one `[u32; 4]` per vertex.
     /// 
     /// Bound at binding 10 of the skinning shader.

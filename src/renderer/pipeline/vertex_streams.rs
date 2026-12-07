@@ -349,9 +349,8 @@ pub fn build_vertex_buffer_layouts(
     }).collect()
 }
 
-/// Buffer array covering every attribute slot, in [`VertexAttribute::ALL`]
-/// order.
-pub type SlotBuffers = [wgpu::Buffer; VertexAttribute::ATTRIBUTE_COUNT];
+pub type VertexSlotArray<T> where T: Clone = [T; VertexAttribute::ATTRIBUTE_COUNT];
+pub type VertexSlotBuffers = VertexSlotArray<wgpu::Buffer>;
 
 /// Materialized draw state of one drawable.
 #[derive(Debug, Clone)]

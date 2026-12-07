@@ -1,27 +1,17 @@
 use std::{num::NonZero, sync::Arc};
 
-use crate::{
-    renderer::{
-        animation::{PlayerId, ResolvedTracks, TrackSample},
-        drawable::drawable_mesh_traits::{ensure_binding_plan, DrawableMesh, Mesh},
-        pipeline::{
-            compute_library::{ComputeDispatchBindingSource, ComputePipelineKey, ComputePipelineLibrary},
-            key::PipelineKey,
-            library::PipelineLibrary,
-            pbr_material::PBRMaterial,
-            vertex_streams::{SlotBuffers, VertexAttribute, VertexBindingPlan, VertexStreamsDescriptor},
-        },
-        resources::{
+use crate::renderer::{
+        animation::{PlayerId, ResolvedTracks, TrackSample}, drawable::drawable_mesh_traits::{DrawableMesh, Mesh, ensure_binding_plan}, pipeline::{
+            compute_library::{ComputeDispatchBindingSource, ComputePipelineKey, ComputePipelineLibrary}, key::PipelineKey, library::PipelineLibrary, pbr_material::PBRMaterial, vertex_streams::{VertexAttribute, VertexBindingPlan, VertexSlotArray, VertexSlotBuffers, VertexStreamsDescriptor},
+        }, resources::{
             mesh_layout::ModelMatrixBindingSource,
             rig_resolution::{FinalBuffer, RigStages},
-        },
-        upload::{
+        }, upload::{
             buffer::upload_buffer,
             error::UploadError,
             gpu_mesh::{GpuMorphTargets, GpuSkinnedMesh},
         },
-    },
-};
+    };
 
 /// Workgroup size declared by both deformation compute shaders.
 const DEFORMATION_WORKGROUP_SIZE: u32 = 64;
@@ -105,14 +95,14 @@ struct AnimationState {
     /// 
     /// Constructed with [`morph_out`] and defaulted to the rest pose if an
     /// attribute is untouched by the morphing.
-    morph_source: SlotBuffers,
+    morph_source: VertexSlotBuffers,
     /// Skinning output streams, if exists.
     /// 
     /// As of now, only three attributes: position, normal and tangent are
     /// modified by the skinning shader. Buffers for these attributes are
     /// always allocated independently. Other attributes reuses input buffers
     /// instead.
-    skin_out: Option<SlotBuffers>,
+    skin_out: Option<VertexSlotBuffers>,
 
     /// Group 1 and 2 of the morphing pipeline.
     ///
@@ -124,7 +114,7 @@ struct AnimationState {
     /// Materialized by [`AnimatedMesh::ensure_deformation_bound`], because the
     /// dispatch layouts belong to the compute pipelines and do not exist when
     /// the mesh is created.
-    morph_dispatch_bg: Option<([Option<wgpu::BindGroup>; VertexAttribute::ATTRIBUTE_COUNT], wgpu::BindGroup)>,
+    morph_dispatch_bg: Option<(VertexSlotArray<Option<wgpu::BindGroup>>, wgpu::BindGroup)>,
     /// Group 1 of the skinning pipeline.
     skin_dispatch_bg: Option<wgpu::BindGroup>,
 }
@@ -313,7 +303,7 @@ impl AnimatedMesh {
                 .as_ref()
                 .expect("a skinning plan requires per-vertex bone weights, but no weight buffer is found");
 
-            let input: &SlotBuffers = &animation.morph_source;
+            let input: &VertexSlotBuffers = &animation.morph_source;
 
             let mut entries: Vec<wgpu::BindGroupEntry<'_>> = Vec::new();
             log::debug!("binding buffer {:?} to slot 0", input[VertexAttribute::Position.index()]);
@@ -361,7 +351,7 @@ impl AnimatedMesh {
             });
         
         // Takes in morph_out and replace None with restpose buffers
-        let morph_source: SlotBuffers = std::array::from_fn(|slot| {
+        let morph_source: VertexSlotBuffers = std::array::from_fn(|slot| {
             morph_out
                 .as_ref()
                 .and_then(|morph_out| morph_out[slot].as_ref())
@@ -430,7 +420,7 @@ impl AnimatedMesh {
     pub fn final_buffer(&self) -> FinalBuffer { self.stages.final_buffer() }
 
     /// Rest-pose per-attribute streams, for read-only inspection and tests.
-    pub fn restpose_slot_buffers(&self) -> &SlotBuffers {
+    pub fn restpose_slot_buffers(&self) -> &VertexSlotBuffers {
         &self.geometry.restpose_slot_buffers
     }
 
