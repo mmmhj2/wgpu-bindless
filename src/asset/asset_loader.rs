@@ -81,21 +81,18 @@ impl AssetLoader {
     /// Loads the recorded outputs when their provenance matches the recipe and
     /// every source is unchanged. Otherwise re-imports the whole job.
     pub fn ensure_entry(&mut self, entry: &mut ManifestEntry) -> Result<EnsureOutcome, AssetError> {
-        if !entry.outputs.is_empty() && entry.outputs.iter().all(|p| p.exists()) {
-            if let Ok(metadata) = AssetMetadata::peek(&entry.outputs[0]) {
-                if let Some(provenance) = metadata.provenance.as_ref() {
-                    if provenance.matches_importer(entry.job.importer_id(), entry.job.importer_version())
-                        && provenance.is_fresh()
-                    {
-                        match self.load_outputs(&entry.outputs) {
-                            Ok(()) => return Ok(EnsureOutcome::Fresh),
-                            Err(e) => log::warn!(
-                                "re-importing '{}': a cached asset could not be loaded: {e}",
-                                entry.job.job_id()
-                            ),
-                        }
-                    }
-                }
+        if !entry.outputs.is_empty()
+            && entry.outputs.iter().all(|p| p.exists())
+            && let Ok(metadata) = AssetMetadata::peek(&entry.outputs[0])
+            && let Some(provenance) = metadata.provenance.as_ref()
+            && provenance.matches_importer(entry.job.importer_id(), entry.job.importer_version())
+            && provenance.is_fresh() {
+            match self.load_outputs(&entry.outputs) {
+                Ok(()) => return Ok(EnsureOutcome::Fresh),
+                Err(e) => log::warn!(
+                    "re-importing '{}': a cached asset could not be loaded: {e}",
+                    entry.job.job_id()
+                ),
             }
         }
 

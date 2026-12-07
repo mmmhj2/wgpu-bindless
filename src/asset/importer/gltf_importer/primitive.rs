@@ -5,9 +5,7 @@
 //! module only reads the glTF data and builds the assets the plan asks for.
 
 use crate::asset::asset_types::{
-    animation_asset::{MorphTarget, VertexMorphTargetAsset},
-    deformable_mesh_asset::DeformableMeshAsset,
-    static_mesh_asset::{StaticMeshAsset, StaticMeshMaterial},
+    animation_asset::{MorphTarget, VertexMorphTargetAsset}, deformable_mesh_asset::{DeformableMeshAsset, SkinningBuffers}, static_mesh_asset::{StaticMeshAsset, StaticMeshMaterial},
 };
 use crate::asset::importer::vertex_reconditioner::{NormalRecalculator, TangentRecalculator};
 
@@ -241,26 +239,26 @@ pub(super) fn build_deformable_primitive(
             let joints = reader.read_joints(0)
                 .map(|joints| joints.into_u16().collect::<Vec<[u16; 4]>>())
                 .ok_or(GltfImportError::MissingSkinningAttributes)?;
-            let weights = reader.read_weights(0)
+            let weight_source = reader.read_weights(0)
                 .map(|weights| weights.into_f32().collect::<Vec<[f32; 4]>>())
                 .ok_or(GltfImportError::MissingSkinningAttributes)?;
 
-            if joints.len() != weights.len() || joints.len() != restpose.position.len() {
+            if joints.len() != weight_source.len() || joints.len() != restpose.position.len() {
                 return Err(GltfImportError::SkinningCountMismatch {
                     expected: restpose.position.len(),
                     actual: joints.len(),
                 });
             }
 
-            let mut bone_indices: Vec<[u32; 4]> = Vec::with_capacity(joints.len());
-            let mut bone_weights: Vec<[f32; 4]> = Vec::with_capacity(weights.len());
-            for (indices, weights) in joints.iter().zip(weights.iter()) {
-                let (indices, weights) = normalize_skinning_weights(indices, weights);
-                bone_indices.push(indices);
-                bone_weights.push(weights);
+            let mut indices: Vec<[u32; 4]> = Vec::with_capacity(joints.len());
+            let mut weights: Vec<[f32; 4]> = Vec::with_capacity(weight_source.len());
+            for (i, w) in joints.iter().zip(weight_source.iter()) {
+                let (i, w) = normalize_skinning_weights(i, w);
+                indices.push(i);
+                weights.push(w);
             }
 
-            Some((bone_indices, bone_weights))
+            Some(SkinningBuffers{ indices, weights })
         }
         // Morph-only primitive: it has nothing that could skin it.
         SkinAttributes::None => None,

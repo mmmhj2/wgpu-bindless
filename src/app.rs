@@ -125,6 +125,7 @@ impl<RState : RendererState + 'static> ApplicationHandler<RState> for DefaultApp
                     }
                 }
             }
+            #[allow(clippy::single_match, reason="more keys are likely to be added")]
             WindowEvent::KeyboardInput {
                 event:
                     KeyEvent {

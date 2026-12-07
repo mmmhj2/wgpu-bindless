@@ -71,9 +71,10 @@ pub(super) fn split_weights(flat: &[f32], target_count: usize) -> Vec<Vec<f32>> 
     if target_count == 0 {
         return Vec::new();
     }
-    if flat.len() % target_count != 0 {
+    if !flat.len().is_multiple_of(target_count) {
         log::warn!(
-            "Morph weight channel has {} values, which is not a multiple of {} targets; the trailing partial keyframe is dropped.",
+            "Morph weight channel has {} values, which is not a multiple of {} targets. \
+            The trailing partial keyframe is dropped.",
             flat.len(),
             target_count
         );
@@ -336,6 +337,8 @@ fn read_channels(animation: &gltf::Animation, buffers: &[gltf::buffer::Data]) ->
 ///
 /// `duration` is the animation's duration, shared with the weight tracks so that
 /// every track of one clip produces the same frame count.
+/// 
+/// TODO: reduce parameter counts
 pub(super) fn bake_joint_track(
     document: &gltf::Document,
     buffers: &[gltf::buffer::Data],

@@ -10,18 +10,11 @@
 use std::{num::NonZero, sync::Arc};
 
 use crate::asset::{
-    asset_database::AssetDatabase,
-    asset_types::{
-        Asset, AssetMetadata, ConcreteAssetType,
-        animation_asset::{
+    asset_database::AssetDatabase, asset_types::{
+        Asset, AssetMetadata, ConcreteAssetType, animation_asset::{
             AnimationAsset, BakedTrack, MorphTarget, VertexMorphTargetAsset,
             baked_texture_height, joint_texture_width, weight_texture_width,
-        },
-        deformable_mesh_asset::DeformableMeshAsset,
-        scene_asset::{SceneAsset, SceneNodeAsset},
-        skin_asset::{SkinAsset, SkinJoint},
-        static_mesh_asset::{StaticMeshAsset, StaticMeshMaterial},
-        texture_asset::{Sampler, TexelData, TextureDimension, TextureFormat, TextureAsset},
+        }, deformable_mesh_asset::{DeformableMeshAsset, SkinningBuffers}, scene_asset::{SceneAsset, SceneNodeAsset}, skin_asset::{SkinAsset, SkinJoint}, static_mesh_asset::{StaticMeshAsset, StaticMeshMaterial}, texture_asset::{Sampler, TexelData, TextureAsset, TextureDimension, TextureFormat},
     },
 };
 
@@ -80,7 +73,7 @@ pub(crate) fn deformable(
         skin: skin.map(str::to_string),
         morph_target: target.map(str::to_string),
         restpose: static_mesh(),
-        skinning: skinning.then(|| (vec![[0; 4]], vec![[1.0, 0.0, 0.0, 0.0]])),
+        skinning: skinning.then(|| SkinningBuffers{ indices: vec![[0; 4]], weights: vec![[1.0, 0.0, 0.0, 0.0]]}),
     }
 }
 pub(crate) fn skin_asset(joints: usize) -> SkinAsset {

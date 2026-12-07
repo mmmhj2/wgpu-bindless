@@ -90,10 +90,10 @@ impl PipelineLibrary {
         layout: PipelineLayoutKey,
         pipeline: RasterizerPipeline,
     ) {
-        if let Some(_) = self.pipelines.insert(
+        if self.pipelines.insert(
             RenderPipelineKey { program, streams, layout },
             pipeline,
-        ) {
+        ).is_some() {
             log::warn!("An externally registered pipeline overwrites another pipeline: {:?} {:?} {:?}", program, streams, layout)
         };
     }

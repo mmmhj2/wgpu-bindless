@@ -103,7 +103,7 @@ pub trait DrawableMesh : Mesh {
     /// and one buffer binding per pipeline slot, which supersedes the old
     /// index-based binding. Per-object bind groups and immediates are set up
     /// here as well.
-    fn draw(&self, rp: &mut wgpu::RenderPass) -> () {
+    fn draw(&self, rp: &mut wgpu::RenderPass) {
         let plan = self.binding_plan();
 
         rp.set_rasterizer_pipeline(&plan.pipeline);

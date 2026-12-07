@@ -56,7 +56,8 @@ impl <const CAPACITY: usize> LowestIntegerCache<CAPACITY> {
             let lowest_zero = (!v) & (!v).wrapping_neg();
             return lowest_zero.trailing_zeros() as usize + idx * LIC_BIT_PER_DWORD;
         }
-        return LIC_BIT_PER_DWORD * self.bitfield.len();
+
+        LIC_BIT_PER_DWORD * self.bitfield.len()
     }
 
     /// Allocate from the cache.

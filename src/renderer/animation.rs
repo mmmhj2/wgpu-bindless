@@ -2,7 +2,7 @@
 //! 
 //! Contains four main classes:
 //! - `AnimationManager`: entry point for animation management. Stores clips
-//! and players.
+//!   and players.
 //! - `AnimationPlayer`: CPU side animation playback state tracker.
 //! - `AnimationClip`: abstraction over GPU resources of a clip.
 //! - `ResolvedTracks`: the sampled tracks handed to the deformation dispatch.
@@ -586,11 +586,9 @@ impl AnimationManager {
                 player.finished = false;
             }
             LoopMode::Once => {
-                if let Some(end) = end {
-                    if player.time >= end {
-                        player.time = end;
-                        player.finished = true;
-                    }
+                if let Some(end) = end && player.time >= end {
+                    player.time = end;
+                    player.finished = true;
                 }
             }
         }

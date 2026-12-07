@@ -70,7 +70,7 @@ impl StaticMeshBatch {
         let instance_count = u32::try_from(world_matrices.len())
             .map_err(|_| UploadError::TooManyInstances { count: world_matrices.len() })?;
         let buffer_size = MODEL_MATRIX_SIZE * world_matrices.len() as u64;
-        let max_binding_size = u64::from(device.limits().max_storage_buffer_binding_size);
+        let max_binding_size = device.limits().max_storage_buffer_binding_size;
         if buffer_size > max_binding_size {
             return Err(UploadError::StorageBindingTooLarge {
                 label: "model matrix batch buffer".to_string(),

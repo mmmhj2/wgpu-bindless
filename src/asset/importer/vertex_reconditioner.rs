@@ -38,7 +38,7 @@ pub trait NormalRecalculator : VertexReconditionable {
 
         let triangles: Vec<[usize; 3]> = match self.get_index_buffer() {
             Some(indices) => {
-                if indices.len() % 3 != 0 {
+                if !indices.len().is_multiple_of(3) {
                     return Err(ReconditionerError::NonTriangularIndices(indices.len()));
                 }
                 indices
@@ -47,7 +47,7 @@ pub trait NormalRecalculator : VertexReconditionable {
                     .collect()
             }
             None => {
-                if positions.len() % 3 != 0 {
+                if !positions.len().is_multiple_of(3) {
                     return Err(ReconditionerError::NonTriangularPositions(positions.len()));
                 }
                 (0..positions.len())
@@ -141,7 +141,7 @@ pub trait TangentRecalculator : VertexReconditionable {
             .get_uv0_buffer()
             .expect("the caller checks the UV column before reaching here");
 
-        if position.len() % 3 != 0 {
+        if !position.len().is_multiple_of(3) {
             return Err(ReconditionerError::NonTriangularPositions(position.len()));
         }
 
@@ -153,27 +153,27 @@ pub trait TangentRecalculator : VertexReconditionable {
         for i in (0..position.len()).step_by(3) {
             let v: [cgmath::Vector3<f32>; 3] = [
                 position[i].into(),
-                position[i + 1].into(),
-                position[i + 2].into()
+                position[i+1].into(),
+                position[i+2].into()
             ];
             let w: [cgmath::Vector2<f32>; 3] = [
                 uv0[i].into(),
-                uv0[i + 1].into(),
-                uv0[i + 2].into()
+                uv0[i+1].into(),
+                uv0[i+2].into()
             ];
 
             let (sdir, tdir) = Self::solve_direction(v, w);
 
-            tangents1[i + 0] = sdir;
-            tangents1[i + 1] = sdir;
-            tangents1[i + 2] = sdir;
+            tangents1[i] = sdir;
+            tangents1[i+1] = sdir;
+            tangents1[i+2] = sdir;
 
-            tangents2[i + 0] = tdir;
-            tangents2[i + 1] = tdir;
-            tangents2[i + 2] = tdir;
+            tangents2[i] = tdir;
+            tangents2[i+1] = tdir;
+            tangents2[i+2] = tdir;
         }
 
-        return Ok((tangents1, tangents2));
+        Ok((tangents1, tangents2))
     }
 
     fn recalculate_tangents_indexed(&self)  -> Result<(Vec<cgmath::Vector3<f32>>, Vec<cgmath::Vector3<f32>>), ReconditionerError> {
@@ -197,35 +197,38 @@ pub trait TangentRecalculator : VertexReconditionable {
         for i in (0..index_buffer.len()).step_by(3) {
             let v: [cgmath::Vector3<f32>; 3] = [
                 position[index_buffer[i] as usize].into(),
-                position[index_buffer[i + 1] as usize].into(),
-                position[index_buffer[i + 2] as usize].into()
+                position[index_buffer[i+1] as usize].into(),
+                position[index_buffer[i+2] as usize].into()
             ];
             let w: [cgmath::Vector2<f32>; 3] = [
                 uv0[index_buffer[i] as usize].into(),
-                uv0[index_buffer[i + 1] as usize].into(),
-                uv0[index_buffer[i + 2] as usize].into()
+                uv0[index_buffer[i+1] as usize].into(),
+                uv0[index_buffer[i+2] as usize].into()
             ];
 
             let (sdir, tdir) = Self::solve_direction(v, w);
             
-            tangents1[index_buffer[i + 0] as usize] += sdir;
-            tangents1[index_buffer[i + 1] as usize] += sdir;
-            tangents1[index_buffer[i + 2] as usize] += sdir;
+            tangents1[index_buffer[i] as usize] += sdir;
+            tangents1[index_buffer[i+1] as usize] += sdir;
+            tangents1[index_buffer[i+2] as usize] += sdir;
 
-            tangents2[index_buffer[i + 0] as usize] += tdir;
-            tangents2[index_buffer[i + 1] as usize] += tdir;
-            tangents2[index_buffer[i + 2] as usize] += tdir;
+            tangents2[index_buffer[i] as usize] += tdir;
+            tangents2[index_buffer[i+1] as usize] += tdir;
+            tangents2[index_buffer[i+2] as usize] += tdir;
         }
 
-        return Ok((tangents1, tangents2));
+        Ok((tangents1, tangents2))
     }
 
     /// Clear and recalculate tangents of all vertices.
     /// 
-    /// This method relies on correct normals and texcoords of vertices, asserting that the triangles are wound counterclockwise.
+    /// This method relies on correct normals and texcoords of vertices,
+    /// asserting that the triangles are wound counterclockwise.
+    /// 
     /// A mesh without a UV column has no meaningful tangents: the call is a
-    /// no-op and the tangent column keeps its default value. Uses the
-    /// algorithm presented in
+    /// no-op and the tangent column keeps its default value.
+    /// 
+    /// Uses the algorithm presented in
     /// https://terathon.com/blog/tangent-space.html
     fn recalculate_tangents(&mut self) -> Result<(), ReconditionerError> {
         if self.get_uv0_buffer().is_none() {

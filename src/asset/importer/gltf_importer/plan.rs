@@ -178,12 +178,10 @@ impl PlannedPrimitive {
     /// complete skinning attributes; a primitive with morph targets is always
     /// deformable. Everything else references the static variant.
     pub(super) fn variant_for(&self, node_has_skin: bool) -> &SubAssetRef {
-        if let Some(deformable) = &self.deformable {
-            if deformable.morph.is_some()
-                || (node_has_skin && self.skin_attributes.is_complete())
-            {
-                return &deformable.asset;
-            }
+        if let Some(deformable) = &self.deformable
+            && (deformable.morph.is_some() 
+                || (node_has_skin && self.skin_attributes.is_complete())) {
+            return &deformable.asset;
         }
         self.static_variant
             .as_ref()
@@ -323,10 +321,9 @@ fn reject_external_resources(document: &gltf::Document) -> Result<(), GltfImport
         }
     }
     for image in document.images() {
-        if let gltf::image::Source::Uri { uri, mime_type: _ } = image.source() {
-            if !uri.starts_with("data") {
-                return Err(GltfImportError::UnsupportedFeature("external resource"));
-            }
+        if let gltf::image::Source::Uri { uri, mime_type: _ } = image.source()
+            && !uri.starts_with("data") {
+            return Err(GltfImportError::UnsupportedFeature("external resource"));
         }
     }
     Ok(())

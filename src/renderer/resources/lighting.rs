@@ -46,12 +46,16 @@ pub enum LightKindEnum {
 }
 
 impl LightKindEnum {
-    fn into_enum(&self) -> LightKind {
+    fn determinant(&self) -> LightKind {
         match self {
             LightKindEnum::Point(_) => LightKind::Point,
             LightKindEnum::Directional(_) => LightKind::Directional,
             LightKindEnum::Spot(_) => LightKind::Spot,
         }
+    }
+
+    fn index(&self) -> usize {
+        self.determinant() as usize
     }
 }
 
@@ -135,7 +139,7 @@ impl Light {
 
         match &self.light {
             LightKindEnum::Point(p) => GpuLight {
-                color_kind: [radiance[0], radiance[1], radiance[2], self.light.into_enum() as u32 as f32],
+                color_kind: [radiance[0], radiance[1], radiance[2], self.light.index() as f32],
                 position_range: [
                     p.position.x,
                     p.position.y,
@@ -146,13 +150,13 @@ impl Light {
                 cones: [cos_inner, cos_outer, 0.0, 0.0]
             },
             LightKindEnum::Directional(d) => GpuLight {
-                color_kind: [radiance[0], radiance[1], radiance[2], self.light.into_enum() as u32 as f32],
+                color_kind: [radiance[0], radiance[1], radiance[2], self.light.index() as f32],
                 position_range: [0.0; 4],
                 direction: [d.direction.x, d.direction.y, d.direction.z, 0.0],
                 cones: [cos_inner, cos_outer, 0.0, 0.0]
             },
             LightKindEnum::Spot(s) => GpuLight {
-                color_kind: [radiance[0], radiance[1], radiance[2], self.light.into_enum() as u32 as f32],
+                color_kind: [radiance[0], radiance[1], radiance[2], self.light.index() as f32],
                 position_range: [
                     s.position.x,
                     s.position.y,

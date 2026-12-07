@@ -16,13 +16,13 @@ pub struct SamplerDescription {
     pub border_color    : Option<wgpu::SamplerBorderColor>  
 }
 
-impl Into<SamplerDescription> for Sampler {
-    fn into(self) -> SamplerDescription {
+impl From<Sampler> for SamplerDescription {
+    fn from(v: Sampler) -> Self {
         SamplerDescription {
-            address_mode: [self.address_mode.0.into(), self.address_mode.1.into(), self.address_mode.2.into() ],
-            mag_filter: self.filter.0.into(),
-            min_filter: self.filter.1.into(),
-            mipmap_filter: self.filter.2.into(),
+            address_mode: [v.address_mode.0.into(), v.address_mode.1.into(), v.address_mode.2.into() ],
+            mag_filter: v.filter.0.into(),
+            min_filter: v.filter.1.into(),
+            mipmap_filter: v.filter.2.into(),
             ..Default::default()
         }
     }

@@ -186,15 +186,14 @@ impl PlanBuilder<'_> {
                     let planned_mesh = meshes.get(mesh.index())
                         .ok_or(GltfImportError::IndexOutOfRange(mesh.index()))?;
 
-                    if let (Some(node_skin), Some(bound)) = (node.skin(), planned_mesh.bound_skin) {
-                        if node_skin.index() != bound {
-                            self.notes.push(ImportDegradationError::NodeSkinDiffersFromMeshBinding {
-                                node: node.index(),
-                                mesh: mesh.index(),
-                                node_skin: node_skin.index(),
-                                bound,
-                            });
-                        }
+                    if let (Some(node_skin), Some(bound)) = (node.skin(), planned_mesh.bound_skin)
+                        && node_skin.index() != bound {
+                        self.notes.push(ImportDegradationError::NodeSkinDiffersFromMeshBinding {
+                            node: node.index(),
+                            mesh: mesh.index(),
+                            node_skin: node_skin.index(),
+                            bound,
+                        });
                     }
 
                     for primitive in mesh.primitives() {
@@ -483,14 +482,14 @@ impl PlanBuilder<'_> {
             ("metallic-roughness", mr_texture.map(|(_, tex_coord)| tex_coord)),
             ("occlusion", ao_texture.map(|(_, tex_coord)| tex_coord)),
         ] {
-            if let Some(tex_coord) = tex_coord {
-                if tex_coord != 0 {
-                    log::warn!(
-                        "{} texture uses TEXCOORD_{}; the renderer only supports TEXCOORD_0",
-                        label,
-                        tex_coord
-                    );
-                }
+            if let Some(tex_coord) = tex_coord
+                && tex_coord != 0 {
+                log::warn!(
+                    "{} texture uses TEXCOORD_{}. \
+                    The renderer only supports TEXCOORD_0, and this texture may not render correctly.",
+                    label,
+                    tex_coord
+                );
             }
         }
 

@@ -273,7 +273,7 @@ impl PostFxStack {
     pub fn configure_with_size(&mut self, device: &wgpu::Device, size: (NonZero<u32>, NonZero<u32>)) {
         let (width, height) = size;
 
-        let need_rebuild = self.size.map_or(true, |s| s != (width, height));
+        let need_rebuild = self.size != Some((width, height));
         if need_rebuild {
             log::info!("Rebuilding post-processing stack with size {}x{}", width, height);
             self.hdr_target.create_texture(device, width, height);

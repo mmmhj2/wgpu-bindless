@@ -35,7 +35,7 @@ impl Framebuffer {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[]
         }).create_view(&Default::default());
-        self.texture = Some(texture.into());
+        self.texture = Some(texture);
     }
 }
 
@@ -83,7 +83,7 @@ impl FramebufferMipChain {
             let view = texture.create_view(
                 &wgpu::TextureViewDescriptor{ base_mip_level: i, mip_level_count: Some(1), ..Default::default() }
             );
-            self.texture.push(view.into())
+            self.texture.push(view)
         }
     }
 }

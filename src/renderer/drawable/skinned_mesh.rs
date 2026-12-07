@@ -167,6 +167,8 @@ impl AnimatedMesh {
     /// The actual clip is selected by the
     /// [`crate::renderer::animation::AnimationManager`] at draw time, and this
     /// constructor does not keep any playback state.
+    /// 
+    /// TODO: reduce parameter counts
     pub(crate) fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,

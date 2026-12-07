@@ -32,15 +32,13 @@ fn validate_lengths(name: &str, asset: &StaticMeshAsset) -> Result<(), UploadErr
         ("uv0", asset.uv0.as_ref().map(Vec::len)),
     ];
     for (attribute, actual) in columns {
-        if let Some(actual) = actual {
-            if actual != positions {
-                return Err(UploadError::VertexCountMismatch {
-                    name: name.to_string(),
-                    attribute,
-                    positions,
-                    actual,
-                });
-            }
+        if let Some(actual) = actual && actual != positions {
+            return Err(UploadError::VertexCountMismatch {
+                name: name.to_string(),
+                attribute,
+                positions,
+                actual,
+            });
         }
     }
     Ok(())
@@ -153,19 +151,19 @@ impl GpuAssetType for DeformableMeshAsset {
         validate_lengths(name, restpose)?;
         // A morph-only mesh carries no skinning columns at all. A mesh that
         // does carry them must have exactly one entry per rest-pose vertex.
-        if let Some((bone_indices, bone_weights)) = &self.skinning {
-            if restpose.position.len() != bone_indices.len() {
+        if let Some(b) = &self.skinning {
+            if restpose.position.len() != b.indices.len() {
                 return Err(UploadError::SkinningCountMismatch {
                     name: name.to_string(),
                     vertices: restpose.position.len(),
-                    skinning: bone_indices.len(),
+                    skinning: b.indices.len(),
                 });
             }
-            if restpose.position.len() != bone_weights.len() {
+            if restpose.position.len() != b.weights.len() {
                 return Err(UploadError::SkinningCountMismatch {
                     name: name.to_string(),
                     vertices: restpose.position.len(),
-                    skinning: bone_weights.len(),
+                    skinning: b.weights.len(),
                 });
             }
         }
@@ -184,16 +182,16 @@ impl GpuAssetType for DeformableMeshAsset {
 
         // A morph-only mesh has no skinning columns and no buffers to bind.
         let (skinning_indices_buffer, skinning_weights_buffer) = match &self.skinning {
-            Some((bone_indices, bone_weights)) => (
+            Some(b) => (
                 Some(ctx.upload_buffer(
                     &format!("{name}.skinning.indices"),
                     wgpu::BufferUsages::STORAGE,
-                    bone_indices.as_slice(),
+                    b.indices.as_slice(),
                 )?),
                 Some(ctx.upload_buffer(
                     &format!("{name}.skinning.weights"),
                     wgpu::BufferUsages::STORAGE,
-                    bone_weights.as_slice(),
+                    b.weights.as_slice(),
                 )?),
             ),
             None => {

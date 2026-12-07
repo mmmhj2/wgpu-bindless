@@ -15,9 +15,9 @@ use super::common::{GltfImageView, GltfImportError, resolve_color_space};
 use super::mrao::build_mrao_texture_asset;
 use super::naming::MraoKey;
 
-impl Into<AddressMode> for gltf::texture::WrappingMode {
-    fn into(self) -> AddressMode {
-        match self {
+impl From<gltf::texture::WrappingMode> for AddressMode {
+    fn from(v: gltf::texture::WrappingMode) -> Self {
+        match v {
             gltf::texture::WrappingMode::ClampToEdge => AddressMode::ClampToEdge,
             gltf::texture::WrappingMode::MirroredRepeat => AddressMode::MirrorRepeat,
             gltf::texture::WrappingMode::Repeat => AddressMode::Repeat,
@@ -128,7 +128,7 @@ fn match_texture_format(f: gltf::image::Format, is_srgb: bool) -> Result<Texture
     })
 }
 
-fn recondition_rgb8_texture(width: NonZeroU32, height: NonZeroU32, pixels: &Vec<u8>) -> Vec<u8> {
+fn recondition_rgb8_texture(width: NonZeroU32, height: NonZeroU32, pixels: &[u8]) -> Vec<u8> {
     let mut ret = Vec::with_capacity((width.get() * height.get() * 4) as usize);
     assert_eq!(ret.capacity(), pixels.len() / 3 * 4);
 

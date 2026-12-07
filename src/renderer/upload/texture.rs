@@ -117,7 +117,7 @@ pub fn create_texture(
                         origin: wgpu::Origin3d { x: 0, y: 0, z: 0 },
                         aspect: wgpu::TextureAspect::All,
                     },
-                    &data.texels(),
+                    data.texels(),
                     wgpu::TexelCopyBufferLayout {
                         offset: 0,
                         bytes_per_row: Some(bytes_per_row),

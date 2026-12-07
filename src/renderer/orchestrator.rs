@@ -96,13 +96,13 @@ impl RenderOrchestrator {
         let surface_format = surface
             .get_color_format()
             .expect("surface color format should be selected");
-        let scene_format = config.scene_format.unwrap_or_else(|| {
+        let scene_format = config.scene_format.unwrap_or(
             if config.enable_postfx {
                 wgpu::TextureFormat::Rgba16Float
             } else {
                 surface_format
             }
-        });
+        );
 
         let bindless = BindlessResources::new(gpu.device(), gpu.queue());
         let camera = CameraManager::new(gpu.device());
@@ -440,23 +440,21 @@ impl<'a> Frame<'a> {
             .take()
             .expect("frame has already been finished");
 
-        if let Some(postfx) = self.postfx.as_deref_mut() {
-            if postfx.has_passes() {
-                let inputs = PostFxExtraInputs::new()
-                    .with(PostFxInput::Depth, self.frame.get_depth_view());
-                let bindless_bind_group = self.bindless.get_bind_group(self.gpu.device());
-                let bindless = BindlessFrame {
-                    resources: &self.bindless,
-                    bind_group: &bindless_bind_group,
-                };
-                postfx.run(
-                    self.gpu.device(),
-                    &mut encoder,
-                    self.frame.get_color_view(),
-                    &inputs,
-                    &bindless,
-                );
-            }
+        if let Some(postfx) = self.postfx.as_deref_mut() && postfx.has_passes() {
+            let inputs = PostFxExtraInputs::new()
+                .with(PostFxInput::Depth, self.frame.get_depth_view());
+            let bindless_bind_group = self.bindless.get_bind_group(self.gpu.device());
+            let bindless = BindlessFrame {
+                resources: self.bindless,
+                bind_group: &bindless_bind_group,
+            };
+            postfx.run(
+                self.gpu.device(),
+                &mut encoder,
+                self.frame.get_color_view(),
+                &inputs,
+                &bindless,
+            );
         }
 
         self.gpu.queue().submit(std::iter::once(encoder.finish()));

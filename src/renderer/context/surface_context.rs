@@ -45,7 +45,7 @@ impl<'a> SurfaceContext<'a> {
     /// is identical, meaning that you must manually call [`configure`] again.
     pub fn select_color_format(&mut self, adapter: &wgpu::Adapter, request_srgb_surface: bool) {
 
-        let surface_caps = self.surface.get_capabilities(&adapter);
+        let surface_caps = self.surface.get_capabilities(adapter);
         let surface_format = if request_srgb_surface {
             surface_caps.formats.iter()
                 .find(|f| f.is_srgb()) 
@@ -139,10 +139,7 @@ impl<'a> SurfaceContext<'a> {
     }
 
     pub fn is_ready(&self) -> bool { 
-        match &self.state {
-            SurfaceState::ReadyForPresentation { color_format: _, size: _ } => true,
-            _ => false
-        }
+        matches!(&self.state, SurfaceState::ReadyForPresentation { color_format: _, size: _ })
      }
 
     pub fn get_current_size(&self) -> Option<(NonZeroU32, NonZeroU32)> {

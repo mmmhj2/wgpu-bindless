@@ -51,7 +51,7 @@ pub fn upload_buffer<T: bytemuck::Pod>(
         size,
         usage,
         device.limits().max_buffer_size,
-        u64::from(device.limits().max_storage_buffer_binding_size),
+        device.limits().max_storage_buffer_binding_size,
     )?;
 
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {

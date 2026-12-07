@@ -41,10 +41,9 @@ pub(super) fn merge_mrao(
         }
     }
 
-    if let (Some(mr), Some(ao)) = (mr, ao) {
-        if mr.width != ao.width || mr.height != ao.height {
-            todo!("Mismatched sizes for MR and AO textures. Resampling is not implemented yet.");
-        }
+    if let (Some(mr), Some(ao)) = (mr, ao)
+        && (mr.width != ao.width || mr.height != ao.height) {
+        todo!("Mismatched sizes for MR and AO textures. Resampling is not implemented yet.");
     }
 
     let target_format = match output_format {

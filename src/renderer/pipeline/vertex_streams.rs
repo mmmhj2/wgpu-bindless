@@ -349,7 +349,7 @@ pub fn build_vertex_buffer_layouts(
     }).collect()
 }
 
-pub type VertexSlotArray<T> where T: Clone = [T; VertexAttribute::ATTRIBUTE_COUNT];
+pub type VertexSlotArray<T> = [T; VertexAttribute::ATTRIBUTE_COUNT];
 pub type VertexSlotBuffers = VertexSlotArray<wgpu::Buffer>;
 
 /// Materialized draw state of one drawable.

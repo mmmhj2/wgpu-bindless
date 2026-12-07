@@ -43,17 +43,17 @@ mod test {
         let mesh = loader.get::<DeformableMeshAsset>(&skinned_name)
             .expect("skinned primitive should be imported");
 
-        let (bone_indices, bone_weights) = mesh
+        let skinning_buffers = mesh
             .skinning
             .as_ref()
             .expect("a skinned mesh must carry per-vertex skinning data");
         assert_eq!(
-            bone_indices.len(),
+            skinning_buffers.indices.len(),
             mesh.restpose.position.len(),
             "there must be one bone index entry per vertex"
         );
         assert_eq!(
-            bone_weights.len(),
+            skinning_buffers.weights.len(),
             mesh.restpose.position.len(),
             "there must be one bone weight entry per vertex"
         );
@@ -68,7 +68,7 @@ mod test {
         );
 
         // The compute shader assumes normalized weights.
-        for weights in bone_weights {
+        for weights in &skinning_buffers.weights {
             let sum: f32 = weights.iter().sum();
             assert!((sum - 1.0).abs() < 1e-4, "weights must sum to 1, got {sum}");
         }
@@ -137,17 +137,17 @@ mod test {
             .expect("skinned primitive name should resolve");
         let mesh = loader.get::<DeformableMeshAsset>(&skinned_name)
             .expect("skinned primitive should load from disk");
-        let (bone_indices, bone_weights) = mesh
+        let skinning_buffers = mesh
             .skinning
             .as_ref()
             .expect("skinning data");
         assert_eq!(
-            bone_indices.len(),
+            skinning_buffers.indices.len(),
             mesh.restpose.position.len(),
             "there must be one bone index entry per vertex"
         );
         assert_eq!(
-            bone_weights.len(),
+            skinning_buffers.weights.len(),
             mesh.restpose.position.len(),
             "there must be one bone weight entry per vertex"
         );
@@ -274,7 +274,7 @@ mod test {
         let mut rest_bounds = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         let mut posed_bounds = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
 
-        let (bone_indices, bone_weights) = mesh
+        let skinning_buffers = mesh
             .skinning
             .as_ref()
             .expect("a skinned mesh must carry per-vertex skinning data");
@@ -282,8 +282,8 @@ mod test {
             .restpose
             .position
             .iter()
-            .zip(bone_indices.iter())
-            .zip(bone_weights.iter())
+            .zip(skinning_buffers.indices.iter())
+            .zip(skinning_buffers.weights.iter())
         {
             let rest = *rest;
             let mut posed = [0.0f32; 3];

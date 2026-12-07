@@ -95,39 +95,39 @@ impl ImmediateMeshBuilder {
         }
     }
 
-    pub fn color3f(&mut self, c: [f32; 3]) -> () {
+    pub fn color3f(&mut self, c: [f32; 3]) {
         self.color4f([c[0], c[1], c[2], 1.0]);
     }
 
-    pub fn color4f(&mut self, c: [f32; 4]) -> () {
+    pub fn color4f(&mut self, c: [f32; 4]) {
         self.used_color = true;
         self.state_color = c;
     }
 
-    pub fn tangent3f(&mut self, t: [f32; 3]) -> () {
+    pub fn tangent3f(&mut self, t: [f32; 3]) {
         self.tangent4f([t[0], t[1], t[2], 1.0]);
     }
 
-    pub fn tangent4f(&mut self, t: [f32; 4]) -> () {
+    pub fn tangent4f(&mut self, t: [f32; 4]) {
         self.used_tangent = true;
         self.state_tangent = t;
     }
 
-    pub fn normal3f(&mut self, n: [f32; 3]) -> () {
+    pub fn normal3f(&mut self, n: [f32; 3]) {
         self.used_normal = true;
         self.state_normal = n;
     }
 
-    pub fn texcoord2f(&mut self, t: [f32; 2]) -> () {
+    pub fn texcoord2f(&mut self, t: [f32; 2]) {
         self.used_uv0 = true;
         self.state_uv0 = t;
     }
 
-    pub fn vertex2f(&mut self, v: [f32; 2]) -> () {
+    pub fn vertex2f(&mut self, v: [f32; 2]) {
         self.vertex3f([v[0], v[1], 0.0])
     }
 
-    pub fn vertex3f(&mut self, v: [f32; 3]) -> () {
+    pub fn vertex3f(&mut self, v: [f32; 3]) {
         self.position.push(v);
         self.color.push(self.state_color);
         self.normal.push(self.state_normal);
@@ -243,7 +243,7 @@ impl TangentRecalculator for ImmediateMeshBuilder {
         // Without any `texcoord2f` call the uvs are all zero, and the tangent
         // solver would produce garbage from them. Behave like an asset without
         // a UV column instead, so `recalculate_tangents` skips itself.
-        self.used_uv0.then(|| &self.uv0)
+        self.used_uv0.then_some(&self.uv0)
     }
     fn get_tangent_buffer_mut(&mut self) -> &mut Vec<[f32; 4]> { &mut self.tangent }
 }

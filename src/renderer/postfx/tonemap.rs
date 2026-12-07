@@ -84,7 +84,7 @@ fn build_pipeline(
 fn generate_bind_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, color_in: &wgpu::TextureView, lum_in: &wgpu::TextureView) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
-        layout: layout,
+        layout,
         entries: &[
             wgpu::BindGroupEntry{
                 binding: 0,

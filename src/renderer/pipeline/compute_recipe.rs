@@ -56,7 +56,7 @@ pub(super) trait ComputeRecipe {
     /// 
     /// The bindless bind group always occupies the zeroth set. These optional
     /// bind groups are appended to the bindless group.
-    fn get_extra_bind_groups<'a>(&'a self) -> Vec<Option<&'a wgpu::BindGroupLayout>>;
+    fn get_extra_bind_groups(&self) -> Vec<Option<&wgpu::BindGroupLayout>>;
 }
 
 pub(super) struct GpuSkinningComputeRecipe {
@@ -166,7 +166,7 @@ impl ComputeRecipe for GpuVertexMorphingRecipe {
 
     const IMMEDIATE_SIZE: u32 = (std::mem::size_of::<UnifiedMorphShaderImmediate>()) as u32;
 
-    fn get_extra_bind_groups<'a>(&'a self) -> Vec<Option<&'a wgpu::BindGroupLayout>> {
+    fn get_extra_bind_groups(&self) -> Vec<Option<&wgpu::BindGroupLayout>> {
         vec![Some(&self.dispatch_bgl), Some(&self.morph_bgl)]
     }
 }

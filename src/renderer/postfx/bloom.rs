@@ -211,7 +211,7 @@ impl PostFxPass for BloomPass {
         let ce = &mut ctx.encoder;
 
         let mipchain = self.mip_chain.get_textures();
-        assert!(mipchain.len() > 0, "Bloom pass mipchain is empty; was resize called?");
+        assert!(!mipchain.is_empty(), "Bloom pass mipchain is empty and should have been resized");
 
         if input.texture().format() != self.internal_format {
             log::error!(

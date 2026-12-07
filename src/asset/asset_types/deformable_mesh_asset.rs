@@ -2,6 +2,12 @@ use serde::{Serialize, Deserialize};
 
 use crate::asset::asset_types::static_mesh_asset::StaticMeshAsset;
 
+#[derive(Serialize, Deserialize, Debug)]
+pub struct SkinningBuffers {
+    pub indices: Vec<[u32; 4]>,
+    pub weights: Vec<[f32; 4]>
+}
+
 /// One geometry that animation can deform.
 ///
 /// This is what the animation system calls a **rig**: the thing that can be
@@ -30,14 +36,9 @@ pub struct DeformableMeshAsset {
     pub morph_target: Option<String>,
     /// Rest pose geometry, in the object space of the skinned mesh.
     pub restpose: StaticMeshAsset,
-    /// Per-vertex joint influences, indexed like the rest pose vertices:
-    /// `(bone indices, bone weights)`, one entry each.
-    ///
-    /// Both columns are present together or absent together, and the skinning
-    /// stage binds them as storage buffers (bindings 10 and 11, in that order.
-    /// See `shaders/gpu_skinning.wgsl`).
+    /// Per-vertex joint influences, indexed like the rest pose vertices.
     ///
     /// `None` for a morph-only mesh. Such a mesh never dispatches the skinning
     /// stage, so it has no skinning columns at all.
-    pub skinning: Option<(Vec<[u32; 4]>, Vec<[f32; 4]>)>,
+    pub skinning: Option<SkinningBuffers>,
 }

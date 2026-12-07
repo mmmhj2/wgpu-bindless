@@ -143,7 +143,8 @@ asset_types! {
     //    per attribute instead of the interleaved `vp`/`va` pair.
     // 5: `skinning` became the plain `(bone indices, bone weights)` column
     //    pair, replacing the `VertexBufferSkinning` wrapper struct.
-    DeformableMesh(DeformableMeshAsset) : 5,
+    // 6: refactor skinning from tuple to new struct.
+    DeformableMesh(DeformableMeshAsset) : 6,
     Animation(AnimationAsset) : 1,
     Skin(SkinAsset) : 1,
     VertexMorphTarget(VertexMorphTargetAsset) : 1,
