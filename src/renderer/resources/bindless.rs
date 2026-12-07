@@ -6,9 +6,7 @@ use crate::{
     util::slot_table::SlotTable,
 };
 
-/// TODO: assert or clamp these against the adapter limits
-/// (`max_sampled_textures_per_shader_stage` and the sampler array limits) in
-/// `BindlessResources::new` instead of assuming every device accepts them.
+/// Bindless texture and sampler array capacities.
 pub const MAX_TEXTURE_SLOTS: usize = 512;
 pub const MAX_SAMPLER_SLOTS: usize = 128;
 
@@ -112,7 +110,17 @@ impl BindlessResources {
     /// bindless manager. They therefore use [`create_texture`] directly and
     /// register their views here instead of going through
     /// [`crate::renderer::upload::UploadContext`].
+    ///
+    /// Panics
+    /// ---
+    /// Panics when the device does not accept the full-length arrays declared
+    /// by [`Self::BGL_BINDLESS`]. Such cases should be really rare as
+	/// `GpuContext::create_device` already requests these limits.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let limits = device.limits();
+        assert!(limits.max_binding_array_elements_per_shader_stage >= MAX_TEXTURE_SLOTS as u32);
+        assert!(limits.max_binding_array_sampler_elements_per_shader_stage >= MAX_SAMPLER_SLOTS as u32);
+
         let mut ret = Self {
             sampled_textures: SlotTable::new(),
             samplers: SlotTable::new(),
