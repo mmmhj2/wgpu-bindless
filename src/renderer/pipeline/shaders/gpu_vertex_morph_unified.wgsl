@@ -65,7 +65,7 @@ const WEIGHT_ROW_TEXELS: u32 = (MAX_TARGETS + WEIGHTS_PER_TEXEL - 1u) / WEIGHTS_
 /// Read the whole weight row at `frame`, interpolating between the two adjacent
 /// baked frames. Out-of-range texels read as zero.
 fn load_weight_row(frame: f32) -> array<vec4<f32>, WEIGHT_ROW_TEXELS> {
-    let weight_tex = bindless_textures[imm.tex & 0xFFFFu];
+    let weight_tex = bindless_textures_2d[imm.tex & 0xFFFFu];
     let y1 = i32(floor(frame));
     let alpha = fract(frame);
 

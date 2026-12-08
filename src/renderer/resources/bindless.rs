@@ -326,6 +326,7 @@ impl BindlessResources {
             .map(|i| self.samplers.get(i).unwrap_or(sampler_fallback))
             .collect();
 
+        // NOTE: currently zero sized view array breaks WGPU validation.
         let entries = [
             wgpu::BindGroupEntry {
                 binding: 0,

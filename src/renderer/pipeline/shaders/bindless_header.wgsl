@@ -50,7 +50,7 @@ fn get_model_matrix(instance: u32) -> mat4x4<f32> {
 fn sample_diffuse(uv: vec2<f32>) -> vec4<f32> {
     var indices = unpack_tx(immediates.diffuse_tx_sp);
     return textureSample(
-        bindless_textures[indices[0]],
+        bindless_textures_2d[indices[0]],
         bindless_samplers[indices[1]],
         uv
     );
@@ -59,7 +59,7 @@ fn sample_diffuse(uv: vec2<f32>) -> vec4<f32> {
 fn sample_normal(uv: vec2<f32>) -> vec4<f32> {
     var indices = unpack_tx(immediates.normal_tx_sp);
     return textureSample(
-        bindless_textures[indices[0]],
+        bindless_textures_2d[indices[0]],
         bindless_samplers[indices[1]],
         uv
     );
@@ -68,7 +68,7 @@ fn sample_normal(uv: vec2<f32>) -> vec4<f32> {
 fn sample_mrao(uv: vec2<f32>) -> vec4<f32> {
     var indices = unpack_tx(immediates.mrao_tx_sp);
     return textureSample(
-        bindless_textures[indices[0]],
+        bindless_textures_2d[indices[0]],
         bindless_samplers[indices[1]],
         uv
     );

@@ -51,7 +51,7 @@ const MAX_INFLUENCES: u32 = 4u;
 /// texel fetch, not a sample.
 fn load_joint_matrix(joint: u32) -> mat4x4<f32> {
     // The immediate packs the texture index in the low half.
-    let texture = bindless_textures[imm.anim_tex & 0xFFFFu];
+    let texture = bindless_textures_2d[imm.anim_tex & 0xFFFFu];
     let x = i32(joint * 4u);
     let y1 = i32(floor(imm.frame));
     // Wrapping around should be handled by animation asset importer
