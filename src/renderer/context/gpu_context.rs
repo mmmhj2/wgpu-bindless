@@ -1,6 +1,6 @@
 use std::error::Error;
 
-use crate::renderer::resources::bindless::{MAX_SAMPLER_SLOTS, MAX_TEXTURE_SLOTS};
+use crate::renderer::resources::bindless::{MAX_SAMPLER_SLOTS, MAX_TOTAL_TEXTURE_SLOTS};
 
 /// Abstraction over WGPU hardware related objects: Device and queue.
 pub struct GpuContext {
@@ -57,7 +57,7 @@ impl GpuContext {
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
                 required_limits: wgpu::Limits{
                     max_binding_array_sampler_elements_per_shader_stage: MAX_SAMPLER_SLOTS as u32,
-                    max_binding_array_elements_per_shader_stage: (MAX_TEXTURE_SLOTS + MAX_SAMPLER_SLOTS) as u32,
+                    max_binding_array_elements_per_shader_stage: (MAX_TOTAL_TEXTURE_SLOTS + MAX_SAMPLER_SLOTS) as u32,
                     max_immediate_size: 80,
                     // Decent requirement for a modern bindless pipeline.
                     // Should be practically unlimited on modern desktop devices.

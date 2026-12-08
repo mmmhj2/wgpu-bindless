@@ -7,10 +7,19 @@ use crate::{
 };
 
 /// Bindless texture and sampler array capacities.
-pub const MAX_TEXTURE_SLOTS: usize = 512;
+pub const MAX_2D_TEXTURE_SLOTS: usize = 512;
+pub const MAX_2D_ARRAY_TEXTURE_SLOTS: usize = 64;
+pub const MAX_3D_TEXTURE_SLOTS: usize = 64;
+pub const MAX_CUBE_TEXTURE_SLOTS: usize = 64;
+pub const MAX_TOTAL_TEXTURE_SLOTS: usize = MAX_2D_TEXTURE_SLOTS + MAX_2D_ARRAY_TEXTURE_SLOTS + MAX_3D_TEXTURE_SLOTS + MAX_CUBE_TEXTURE_SLOTS;
 pub const MAX_SAMPLER_SLOTS: usize = 128;
 
-const TEXTURE_BITFIELD_WORDS: usize = MAX_TEXTURE_SLOTS / 64;
+#[allow(dead_code)]
+const fn slot_size_assertion() {
+    assert!(MAX_TOTAL_TEXTURE_SLOTS.is_multiple_of(64));
+}
+
+const TEXTURE_BITFIELD_WORDS: usize = MAX_TOTAL_TEXTURE_SLOTS / 64;
 const SAMPLER_BITFIELD_WORDS: usize = MAX_SAMPLER_SLOTS / 64;
 
 /// TODO: generation-based handles. This is a bare slot index, so a freed slot
@@ -21,14 +30,17 @@ const SAMPLER_BITFIELD_WORDS: usize = MAX_SAMPLER_SLOTS / 64;
 /// is bumped on removal, and resolve handles through a checked lookup
 /// instead of trusting the index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SampledTextureHandle(u32);
+pub struct SampledTextureHandle {
+    index: usize,
+    view_type: wgpu::TextureViewDimension
+}
 
 impl SampledTextureHandle {
-    pub fn index(self) -> usize { self.0 as usize }
-    /// Rebuild a handle from its raw bindless slot.
-    ///
-    /// Used for internal or test purposes only.
-    pub(crate) fn from_index(index: usize) -> Self { Self(index as u32) }
+    pub(crate) fn new(index: usize, view_type: wgpu::TextureViewDimension) -> Self {
+        Self { index, view_type }
+    }
+
+    pub fn index(self) -> usize { self.index as usize }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -79,7 +91,7 @@ pub struct BindlessResources {
 }
 
 impl BindlessResources {
-    pub const BGL_BINDLESS: [wgpu::BindGroupLayoutEntry; 2] = [
+    pub const BGL_BINDLESS: [wgpu::BindGroupLayoutEntry; 5] = [
         wgpu::BindGroupLayoutEntry {
             binding: 0,
             visibility: wgpu::ShaderStages::all(),
@@ -88,10 +100,40 @@ impl BindlessResources {
                 view_dimension: wgpu::TextureViewDimension::D2,
                 multisampled: false,
             },
-            count: Some(NonZeroU32::new(MAX_TEXTURE_SLOTS as u32).unwrap()),
+            count: Some(NonZeroU32::new(MAX_2D_TEXTURE_SLOTS as u32).unwrap()),
         },
         wgpu::BindGroupLayoutEntry {
             binding: 1,
+            visibility: wgpu::ShaderStages::all(),
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: Some(NonZeroU32::new(MAX_2D_ARRAY_TEXTURE_SLOTS as u32).unwrap()),
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::all(),
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
+            },
+            count: Some(NonZeroU32::new(MAX_3D_TEXTURE_SLOTS as u32).unwrap()),
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::all(),
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::Cube,
+                multisampled: false,
+            },
+            count: Some(NonZeroU32::new(MAX_CUBE_TEXTURE_SLOTS as u32).unwrap()),
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 4,
             visibility: wgpu::ShaderStages::all(),
             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: Some(NonZeroU32::new(MAX_SAMPLER_SLOTS as u32).unwrap()),
@@ -118,16 +160,16 @@ impl BindlessResources {
 	/// `GpuContext::create_device` already requests these limits.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         let limits = device.limits();
-        assert!(limits.max_binding_array_elements_per_shader_stage >= MAX_TEXTURE_SLOTS as u32);
+        assert!(limits.max_binding_array_elements_per_shader_stage >= MAX_2D_TEXTURE_SLOTS as u32);
         assert!(limits.max_binding_array_sampler_elements_per_shader_stage >= MAX_SAMPLER_SLOTS as u32);
 
         let mut ret = Self {
             sampled_textures: SlotTable::new(),
             samplers: SlotTable::new(),
             sampler_by_desc: HashMap::new(),
-            white_texture: SampledTextureHandle(0),
-            default_bump_texture: SampledTextureHandle(0),
-            default_mrao_texture: SampledTextureHandle(0),
+            white_texture: SampledTextureHandle::new(0, wgpu::TextureViewDimension::D2),
+            default_bump_texture: SampledTextureHandle::new(0, wgpu::TextureViewDimension::D2),
+            default_mrao_texture: SampledTextureHandle::new(0, wgpu::TextureViewDimension::D2),
             default_sampler: SamplerHandle(0),
             bind_group_layout: device.create_bind_group_layout(&Self::BGLD_BINDLESS),
             cached_bind_group: RefCell::new(None)
@@ -201,7 +243,7 @@ impl BindlessResources {
     ) -> Result<SampledTextureHandle, BindlessError> {
         self.cached_bind_group.replace(None);
         let index = self.sampled_textures.insert(view).ok_or(BindlessError::TableFull)?;
-        Ok(SampledTextureHandle::from_index(index))
+        Ok(SampledTextureHandle::new(index, wgpu::TextureViewDimension::D2))
     }
 
     pub fn free_sampled_texture(&mut self, handle: SampledTextureHandle) {
@@ -296,6 +338,18 @@ impl BindlessResources {
             },
             wgpu::BindGroupEntry {
                 binding: 1,
+                resource: wgpu::BindingResource::TextureViewArray(&[]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureViewArray(&[]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureViewArray(&[]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
                 resource: wgpu::BindingResource::SamplerArray(&sampler_views),
             },
         ];

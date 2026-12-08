@@ -630,9 +630,9 @@ mod test {
 
     #[test]
     fn present_joints_encode_the_texture_and_frame() {
-        let frame = TrackSample::new(SampledTextureHandle::from_index(7), 1.5);
+        let frame = TrackSample::new(SampledTextureHandle::new(42, wgpu::TextureViewDimension::D2), 1.5);
         let immediates = AnimatedMesh::skin_immediates(Some(frame));
-        assert_eq!(u32::from_ne_bytes(immediates[..4].try_into().unwrap()), 7);
+        assert_eq!(u32::from_ne_bytes(immediates[..4].try_into().unwrap()), 42);
         assert_eq!(f32::from_ne_bytes(immediates[4..].try_into().unwrap()), 1.5);
     }
 }
