@@ -12,9 +12,10 @@ use rust_renderer::{
             bloom::BloomPass,
             tonemap::AcesTonemapPass
         }, resources::{
+            bindless::SampledTextureType,
             camera::{CameraPerspective, CameraPerspectiveBuilder, HasViewMatrix},
             lighting::{Light, LightKindEnum},
-        }, scene::skybox::SkyboxManager, upload::texture::create_texture, window::RendererState
+        }, scene::skybox::SkyboxManager, window::RendererState
     },
 };
 use winit::{application::ApplicationHandler, event::{KeyEvent, WindowEvent}, event_loop::{ActiveEventLoop, EventLoop}, keyboard::{KeyCode, PhysicalKey}, window::Window};
@@ -77,6 +78,7 @@ impl RendererState for State {
 
         let scene_format = orchestrator.scene_format();
         let camera_bgl = orchestrator.camera().get_bind_group_layout().clone();
+        let bindless_bgl = orchestrator.bindless().get_bind_group_layout().clone();
         let skybox_sampler = orchestrator
             .upload_context()
             .upload_sampler(SkyboxManager::SAMPLER)
@@ -85,6 +87,7 @@ impl RendererState for State {
             let (device, pipelines) = orchestrator.device_and_pipelines_mut();
             SkyboxManager::new(
                 device,
+                &bindless_bgl,
                 &camera_bgl,
                 scene_format,
                 wgpu::TextureFormat::Depth32Float,
@@ -145,13 +148,13 @@ impl RendererState for State {
 
         let skybox_texture = {
             let texture = loader.get::<TextureAsset>("skybox").expect("skybox array asset should be present");
-            // The skybox needs a cube view, which the bindless table does not
-            // hold, so this deliberately bypasses `UploadContext` and only
-            // creates the texture.
-            create_texture(orchestrator.device(), orchestrator.queue(), "skybox", &texture)
+            orchestrator
+                .upload_context()
+                .upload_texture_with_view("skybox", &texture, SampledTextureType::Cube)
                 .expect("failed to upload the skybox texture")
+                .handle
         };
-        skybox.set_texture(orchestrator.device(), orchestrator.bindless(), skybox_texture);
+        skybox.set_texture(skybox_texture);
 
         let camera = CameraPerspectiveBuilder::new().set_origin(cgmath::point3(0.0, 0.0, 3.0)).build();
 
