@@ -65,6 +65,24 @@ pub enum RigStages {
 
 impl RigStages {
     /// Stages in dispatch order.
+    ///
+    /// Morph always runs before skin: when both stages are enabled, the skinning
+    /// stage reads the morph output.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rust_renderer::renderer::resources::rig_resolution::{RigStage, RigStages};
+    ///
+    /// assert!(RigStages::None.as_slice().is_empty());
+    /// assert_eq!(RigStages::Morph.as_slice(), &[RigStage::Morph]);
+    /// assert_eq!(RigStages::Skin.as_slice(), &[RigStage::Skin]);
+    /// assert_eq!(
+    ///     RigStages::MorphThenSkin.as_slice(),
+    ///     &[RigStage::Morph, RigStage::Skin],
+    ///     "morph feeds skin, never the other way around",
+    /// );
+    /// ```
     pub fn as_slice(self) -> &'static [RigStage] {
         match self {
             Self::None => &[],
@@ -722,18 +740,6 @@ mod test {
             assert_eq!(stages, expected_stages, "{label}: stages");
             assert_eq!(stages.final_buffer(), expected_final, "{label}: final buffer");
         }
-    }
-
-    #[test]
-    fn morph_runs_before_skin_and_only_the_final_stage_feeds_the_rasterizer() {
-        assert_eq!(RigStages::None.as_slice(), &[]);
-        assert_eq!(RigStages::Morph.as_slice(), &[RigStage::Morph]);
-        assert_eq!(RigStages::Skin.as_slice(), &[RigStage::Skin]);
-        assert_eq!(
-            RigStages::MorphThenSkin.as_slice(),
-            &[RigStage::Morph, RigStage::Skin],
-            "morph feeds skin, never the other way around"
-        );
     }
 
     use crate::renderer::resources::plan_fixture::*;

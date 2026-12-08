@@ -27,6 +27,91 @@ pub trait NormalRecalculator : VertexReconditionable {
     /// Vertices that no triangle references keep their existing normal.
     ///
     /// Triangles are assumed to be wound counterclockwise.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rust_renderer::asset::asset_types::static_mesh_asset::{
+    ///     StaticMeshAsset, StaticMeshMaterial,
+    /// };
+    /// use rust_renderer::asset::importer::vertex_reconditioner::NormalRecalculator;
+    ///
+    /// # fn mesh(position: Vec<[f32; 3]>, vi: Option<Vec<u32>>) -> StaticMeshAsset {
+    /// #     let count = position.len();
+    /// #     StaticMeshAsset {
+    /// #         position,
+    /// #         color: None,
+    /// #         normal: Some(vec![[0.0; 3]; count]),
+    /// #         tangent: Some(vec![[0.0; 4]; count]),
+    /// #         uv0: Some(vec![[0.0; 2]; count]),
+    /// #         vi,
+    /// #         material: StaticMeshMaterial {
+    /// #             diffuse_texture_name: None,
+    /// #             normal_texture_name: None,
+    /// #             mrao_texture_name: None,
+    /// #         },
+    /// #         vertex_draw_count: count as u32,
+    /// #         vertex_color_scale: [1.0; 4],
+    /// #     }
+    /// # }
+    /// # fn triangle() -> Vec<[f32; 3]> {
+    /// #     vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+    /// # }
+    /// // Counterclockwise in the XY plane faces +Z.
+    /// let mut indexed = mesh(triangle(), Some(vec![0, 1, 2]));
+    /// indexed.recalculate_normals().expect("the triangle is wound counterclockwise");
+    /// assert_eq!(indexed.normal, Some(vec![[0.0, 0.0, 1.0]; 3]));
+    ///
+    /// // The unindexed path reads consecutive triples of positions.
+    /// let mut unindexed = mesh(triangle(), None);
+    /// unindexed.recalculate_normals().expect("the triangle is wound counterclockwise");
+    /// assert_eq!(unindexed.normal, Some(vec![[0.0, 0.0, 1.0]; 3]));
+    /// ```
+    ///
+    /// Because the face normals are accumulated weighted by triangle area, a
+    /// vertex shared by two faces keeps the normal of the larger one:
+    ///
+    /// ```
+    /// use rust_renderer::asset::asset_types::static_mesh_asset::{
+    ///     StaticMeshAsset, StaticMeshMaterial,
+    /// };
+    /// use rust_renderer::asset::importer::vertex_reconditioner::NormalRecalculator;
+    ///
+    /// # fn mesh(position: Vec<[f32; 3]>, vi: Vec<u32>) -> StaticMeshAsset {
+    /// #     let count = position.len();
+    /// #     StaticMeshAsset {
+    /// #         position,
+    /// #         color: None,
+    /// #         normal: Some(vec![[0.0; 3]; count]),
+    /// #         tangent: Some(vec![[0.0; 4]; count]),
+    /// #         uv0: Some(vec![[0.0; 2]; count]),
+    /// #         vi: Some(vi),
+    /// #         material: StaticMeshMaterial {
+    /// #             diffuse_texture_name: None,
+    /// #             normal_texture_name: None,
+    /// #             mrao_texture_name: None,
+    /// #         },
+    /// #         vertex_draw_count: count as u32,
+    /// #         vertex_color_scale: [1.0; 4],
+    /// #     }
+    /// # }
+    /// // Vertex 0 is shared by a large +Z triangle and a small -Z triangle.
+    /// let mut mesh = mesh(
+    ///     vec![
+    ///         [0.0, 0.0, 0.0],
+    ///         [2.0, 0.0, 0.0],
+    ///         [0.0, 2.0, 0.0],
+    ///         [0.5, 0.0, 0.0],
+    ///         [0.0, 0.5, 0.0],
+    ///     ],
+    ///     vec![0, 1, 2, 0, 4, 3],
+    /// );
+    /// mesh.recalculate_normals().expect("both triangles are wound counterclockwise");
+    ///
+    /// let normals = mesh.normal.expect("the normal column exists");
+    /// assert_eq!(normals[0], [0.0, 0.0, 1.0], "the large face dominates the shared vertex");
+    /// assert_eq!(normals[3], [0.0, 0.0, -1.0], "the small face keeps its own normal");
+    /// ```
     fn recalculate_normals(&mut self) -> Result<(), ReconditionerError> {
         // Collect the positions first so the exclusive normal-column borrow
         // below does not conflict with the position borrow.
@@ -230,6 +315,54 @@ pub trait TangentRecalculator : VertexReconditionable {
     /// 
     /// Uses the algorithm presented in
     /// https://terathon.com/blog/tangent-space.html
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rust_renderer::asset::asset_types::static_mesh_asset::{
+    ///     StaticMeshAsset, StaticMeshMaterial,
+    /// };
+    /// use rust_renderer::asset::importer::vertex_reconditioner::TangentRecalculator;
+    ///
+    /// # fn mesh(vi: Option<Vec<u32>>, uv0: Option<Vec<[f32; 2]>>) -> StaticMeshAsset {
+    /// #     StaticMeshAsset {
+    /// #         position: vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+    /// #         color: None,
+    /// #         normal: Some(vec![[1.0, 0.0, 0.0]; 3]),
+    /// #         tangent: Some(vec![[0.0, 0.0, 0.0, 1.0]; 3]),
+    /// #         uv0,
+    /// #         vi,
+    /// #         material: StaticMeshMaterial {
+    /// #             diffuse_texture_name: None,
+    /// #             normal_texture_name: None,
+    /// #             mrao_texture_name: None,
+    /// #         },
+    /// #         vertex_draw_count: 3,
+    /// #         vertex_color_scale: [1.0; 4],
+    /// #     }
+    /// # }
+    /// # fn uvs() -> Vec<[f32; 2]> {
+    /// #     vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]
+    /// # }
+    /// // The UV winding decides the tangent direction; both paths agree.
+    /// let mut indexed = mesh(Some(vec![0, 1, 2]), Some(uvs()));
+    /// indexed.recalculate_tangents().expect("the triangle has normals, tangents and uvs");
+    /// assert_eq!(indexed.tangent, Some(vec![[0.0, 1.0, 0.0, 1.0]; 3]));
+    ///
+    /// let mut unindexed = mesh(None, Some(uvs()));
+    /// unindexed.recalculate_tangents().expect("the triangle has normals, tangents and uvs");
+    /// assert_eq!(unindexed.tangent, Some(vec![[0.0, 1.0, 0.0, 1.0]; 3]));
+    ///
+    /// // A mesh without a UV column has no meaningful tangents: the call is a
+    /// // no-op and the tangent column keeps its default value.
+    /// let mut without_uvs = mesh(None, None);
+    /// without_uvs.recalculate_tangents().expect("a mesh without uvs skips tangents");
+    /// assert_eq!(
+    ///     without_uvs.tangent,
+    ///     Some(vec![[0.0, 0.0, 0.0, 1.0]; 3]),
+    ///     "the tangent column must stay untouched"
+    /// );
+    /// ```
     fn recalculate_tangents(&mut self) -> Result<(), ReconditionerError> {
         if self.get_uv0_buffer().is_none() {
             return Ok(());
@@ -257,159 +390,5 @@ pub trait VertexColorApplyScale {
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod test {
-    use super::*;
-
-    /// Columnar stand-in for a mesh asset.
-    struct Dummy {
-        position: Vec<[f32; 3]>,
-        normal: Vec<[f32; 3]>,
-        tangent: Vec<[f32; 4]>,
-        uv0: Option<Vec<[f32; 2]>>,
-        vi: Option<Vec<u32>>
-    }
-
-    impl VertexReconditionable for Dummy {
-        fn get_position_buffer(&self) -> &Vec<[f32; 3]> {
-            &self.position
-        }
-        fn get_index_buffer(&self) -> Option<&Vec<u32>> {
-            self.vi.as_ref()
-        }
-    }
-
-    impl NormalRecalculator for Dummy {
-        fn get_normal_buffer_mut(&mut self) -> &mut Vec<[f32; 3]> {
-            &mut self.normal
-        }
-    }
-    impl TangentRecalculator for Dummy {
-        fn get_normal_buffer(&self) -> &Vec<[f32; 3]> {
-            &self.normal
-        }
-        fn get_uv0_buffer(&self) -> Option<&Vec<[f32; 2]>> {
-            self.uv0.as_ref()
-        }
-        fn get_tangent_buffer_mut(&mut self) -> &mut Vec<[f32; 4]> {
-            &mut self.tangent
-        }
-    }
-
-    /// Three vertices forming one triangle in the XY plane, with UVs spanning
-    /// the unit square's lower-left half.
-    fn dummy_triangle(vi: Option<Vec<u32>>) -> Dummy {
-        Dummy {
-            position: vec![
-                [0.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0],
-                [0.0, 0.0, 1.0],
-            ],
-            normal: vec![[1.0, 0.0, 0.0]; 3],
-            tangent: vec![[0.0; 4]; 3],
-            uv0: Some(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
-            vi,
-        }
-    }
-
-    #[test]
-    fn test_tangent_recalculator_unindexed () {
-        let mut d = dummy_triangle(None);
-
-        d.recalculate_tangents().expect("tangent recalculation should succeed");
-        // Floating point comparison is tricky, but for testing it is good enough.
-        assert_eq!(d.tangent[0], [0.0, 1.0, 0.0, 1.0]);
-        assert_eq!(d.tangent[1], [0.0, 1.0, 0.0, 1.0]);
-        assert_eq!(d.tangent[2], [0.0, 1.0, 0.0, 1.0]);
-    }
-
-    #[test]
-    fn test_tangent_recalculator_indexed() {
-        let mut d = dummy_triangle(Some(vec![0, 1, 2]));
-
-        d.recalculate_tangents().expect("tangent recalculation should succeed");
-        assert_eq!(d.tangent[0], [0.0, 1.0, 0.0, 1.0]);
-        assert_eq!(d.tangent[1], [0.0, 1.0, 0.0, 1.0]);
-        assert_eq!(d.tangent[2], [0.0, 1.0, 0.0, 1.0]);
-    }
-
-    #[test]
-    fn missing_uvs_skip_tangent_recalculation() {
-        let mut d = dummy_triangle(None);
-        d.uv0 = None;
-        d.tangent = vec![[0.0, 0.0, 0.0, 1.0]; 3];
-
-        d.recalculate_tangents().expect("a mesh without uvs skips tangents");
-        assert_eq!(d.tangent, vec![[0.0, 0.0, 0.0, 1.0]; 3], "the tangent column must stay untouched");
-    }
-
-    #[test]
-    fn test_normal_recalculator_unindexed() {
-        let mut d = Dummy {
-            position: vec![
-                [0.0, 0.0, 0.0],
-                [1.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0],
-            ],
-            normal: vec![[0.0; 3]; 3],
-            tangent: vec![[0.0; 4]; 3],
-            uv0: Some(vec![[0.0; 2]; 3]),
-            vi: None,
-        };
-
-        d.recalculate_normals().expect("normal recalculation should succeed");
-
-        // Counterclockwise in the XY plane faces +Z.
-        for normal in &d.normal {
-            assert_eq!(*normal, [0.0, 0.0, 1.0]);
-        }
-    }
-
-    #[test]
-    fn test_normal_recalculator_indexed() {
-        let mut d = Dummy {
-            position: vec![
-                [0.0, 0.0, 0.0],
-                [1.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0],
-            ],
-            normal: vec![[0.0; 3]; 3],
-            tangent: vec![[0.0; 4]; 3],
-            uv0: Some(vec![[0.0; 2]; 3]),
-            vi: Some(vec![0, 1, 2]),
-        };
-
-        d.recalculate_normals().expect("normal recalculation should succeed");
-
-        for normal in &d.normal {
-            assert_eq!(*normal, [0.0, 0.0, 1.0]);
-        }
-    }
-
-    #[test]
-    fn test_normal_recalculator_weights_by_area() {
-        // Two triangles sharing vertex 0: one large (+Z), one small (-Z).
-        // The shared vertex must keep the +Z normal because the large face wins.
-        let mut d = Dummy {
-            position: vec![
-                [0.0, 0.0, 0.0],
-                [2.0, 0.0, 0.0],
-                [0.0, 2.0, 0.0],
-                [0.5, 0.0, 0.0],
-                [0.0, 0.5, 0.0],
-            ],
-            normal: vec![[0.0; 3]; 5],
-            tangent: vec![[0.0; 4]; 5],
-            uv0: Some(vec![[0.0; 2]; 5]),
-            vi: Some(vec![0, 1, 2, 0, 4, 3]),
-        };
-
-        d.recalculate_normals().expect("normal recalculation should succeed");
-
-        assert_eq!(d.normal[0], [0.0, 0.0, 1.0], "the large face must dominate the shared vertex");
-        assert_eq!(d.normal[3], [0.0, 0.0, -1.0], "the small face still faces -Z");
     }
 }

@@ -93,6 +93,34 @@ impl SceneGraph {
     /// Panics if the asset hierarchy is malformed: an index is out of range, a
     /// node has multiple parents, a root is also a child, roots are duplicated,
     /// or a node is not reachable from any root.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rust_renderer::asset::asset_types::scene_asset::{SceneAsset, SceneNodeAsset};
+    /// use rust_renderer::renderer::scene::graph::SceneGraph;
+    /// # use rust_renderer::renderer::scene::graph::__doctest_helpers::*;
+    /// // A transform-only root with one child that carries a mesh.
+    /// let asset = SceneAsset {
+    ///     nodes: vec![
+    ///         node("root", translation(10.0, 0.0, 0.0), &[], &[1]),
+    ///         node("child", translation(0.0, 2.0, 0.0), &["mesh.a"], &[]),
+    ///     ],
+    ///     roots: vec![0],
+    /// };
+    ///
+    /// let graph = SceneGraph::from_asset(&asset);
+    ///
+    /// assert_eq!(graph.node_count(), 2);
+    /// assert_eq!(graph.roots().len(), 1);
+    /// assert_eq!(graph.roots()[0], 0);
+    /// // The transform-only root emits no mesh instance.
+    /// assert_eq!(graph.mesh_instance_count(), 1);
+    ///
+    /// // World transforms compose every local transform from the root down.
+    /// let world = AsRef::<[[f32; 4]; 4]>::as_ref(graph.node(1).world_transform());
+    /// assert_translation(world, [10.0, 2.0, 0.0]);
+    /// ```
     pub fn from_asset(asset: &SceneAsset) -> Self {
         let node_count = asset.nodes.len();
 
@@ -210,6 +238,40 @@ impl SceneGraph {
     ///
     /// Order is deterministic: node order first, then the node's primitive
     /// order. This is the single extraction point for renderer data.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rust_renderer::asset::asset_types::scene_asset::{SceneAsset, SceneNodeAsset};
+    /// use rust_renderer::renderer::scene::graph::SceneGraph;
+    /// # use rust_renderer::renderer::scene::graph::__doctest_helpers::*;
+    /// let asset = SceneAsset {
+    ///     nodes: vec![
+    ///         node("multi", translation(0.0, 0.0, 0.0), &["mesh.a", "mesh.b"], &[]),
+    ///         node("right", translation(3.0, 0.0, 0.0), &["mesh.b"], &[]),
+    ///     ],
+    ///     roots: vec![0, 1],
+    /// };
+    ///
+    /// let graph = SceneGraph::from_asset(&asset);
+    /// let instances: Vec<_> = graph.mesh_instances().collect();
+    ///
+    /// // Both roots are emitted, and a multi-primitive node emits one instance
+    /// // per primitive, in declaration order.
+    /// assert_eq!(instances.len(), 3);
+    /// assert_eq!(
+    ///     instances.iter().map(|instance| instance.node_index).collect::<Vec<_>>(),
+    ///     [0, 0, 1]
+    /// );
+    /// assert_eq!(
+    ///     instances.iter().map(|instance| instance.mesh_subasset_name).collect::<Vec<_>>(),
+    ///     ["mesh.a", "mesh.b", "mesh.b"]
+    /// );
+    ///
+    /// // Primitives of one node share its world matrix.
+    /// assert_eq!(instances[0].world_matrix, instances[1].world_matrix);
+    /// assert_eq!(instances[2].world_matrix[3][0], 3.0);
+    /// ```
     pub fn mesh_instances(&self) -> impl Iterator<Item = MeshInstanceRef<'_>> + '_ {
         self.nodes.iter().enumerate().flat_map(|(node_index, node)| {
             node.mesh_subasset_names
@@ -230,38 +292,118 @@ impl SceneGraph {
     /// decided by the scene planner only.
     ///
     /// [`ScenePlanner::plan`]: crate::renderer::resources::scene_plan::ScenePlanner::plan
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rust_renderer::asset::asset_types::scene_asset::{SceneAsset, SceneNodeAsset};
+    /// use rust_renderer::renderer::scene::graph::SceneGraph;
+    /// # use rust_renderer::renderer::scene::graph::__doctest_helpers::*;
+    /// // `a0` and `a1` form a parent/child pair; both share the same primitive.
+    /// let asset = SceneAsset {
+    ///     nodes: vec![
+    ///         node("a0", translation(1.0, 0.0, 0.0), &["mesh.a"], &[1]),
+    ///         node("a1", translation(0.0, 2.0, 0.0), &["mesh.a"], &[]),
+    ///         node("b0", translation(0.0, 0.0, 3.0), &["mesh.b"], &[]),
+    ///         node("a2", translation(4.0, 0.0, 0.0), &["mesh.a"], &[]),
+    ///     ],
+    ///     roots: vec![0, 2, 3],
+    /// };
+    ///
+    /// let graph = SceneGraph::from_asset(&asset);
+    /// let plans = graph.plan_mesh_batches();
+    ///
+    /// assert_eq!(plans.len(), 2);
+    /// assert_eq!(
+    ///     plans.iter().map(|plan| plan.mesh_subasset_name).collect::<Vec<_>>(),
+    ///     ["mesh.a", "mesh.b"]
+    /// );
+    /// // Instances keep their extraction order inside the batch.
+    /// assert_eq!(plans[0].world_matrices.len(), 3);
+    /// assert_translation(&plans[0].world_matrices[0], [1.0, 0.0, 0.0]);
+    /// assert_translation(&plans[0].world_matrices[1], [1.0, 2.0, 0.0]);
+    /// assert_translation(&plans[0].world_matrices[2], [4.0, 0.0, 0.0]);
+    /// assert_eq!(plans[1].world_matrices.len(), 1);
+    /// assert_translation(&plans[1].world_matrices[0], [0.0, 0.0, 3.0]);
+    ///
+    /// // Batching preserves first-seen order, not name order.
+    /// let first_seen = SceneGraph::from_asset(&SceneAsset {
+    ///     nodes: vec![
+    ///         node("z-first", translation(0.0, 0.0, 0.0), &["mesh.z"], &[]),
+    ///         node("a-second", translation(0.0, 0.0, 0.0), &["mesh.a"], &[]),
+    ///     ],
+    ///     roots: vec![0, 1],
+    /// });
+    /// let plans = first_seen.plan_mesh_batches();
+    /// assert_eq!(plans[0].mesh_subasset_name, "mesh.z");
+    /// assert_eq!(plans[1].mesh_subasset_name, "mesh.a");
+    ///
+    /// // A primitive repeated on one node merges into the same batch.
+    /// let repeated = SceneGraph::from_asset(&SceneAsset {
+    ///     nodes: vec![node("multi", translation(0.0, 0.0, 0.0), &["mesh.a", "mesh.a"], &[])],
+    ///     roots: vec![0],
+    /// });
+    /// let plans = repeated.plan_mesh_batches();
+    /// assert_eq!(plans.len(), 1);
+    /// assert_eq!(plans[0].world_matrices.len(), 2);
+    ///
+    /// // An empty scene has nothing to draw.
+    /// let empty = SceneAsset { nodes: vec![], roots: vec![] };
+    /// assert!(SceneGraph::from_asset(&empty).plan_mesh_batches().is_empty());
+    /// ```
     pub fn plan_mesh_batches(&self) -> Vec<MeshBatchPlan<'_>> {
         plan_batches(self)
     }
 }
 
+/// Helpers for doc-tests
+/// 
+/// FIXME: Neither `#[cfg(doctest)]` nor `#[cfg(test)]` works to hide this
+/// module. See https://github.com/rust-lang/rust/issues/148942 &
+/// https://users.rust-lang.org/t/cfg-doctest-not-set/136427
+#[doc(hidden)]
+pub mod __doctest_helpers {
+    use crate::asset::asset_types::scene_asset::SceneNodeAsset;
+    use super::*;
+
+    pub fn node(
+        name: &str,
+        local_matrix: [[f32; 4]; 4],
+        meshes: &[&str],
+        children: &[u32],
+    ) -> SceneNodeAsset {
+        SceneNodeAsset {
+            name: Some(name.to_string()),
+            local_matrix,
+            mesh_subasset_names: meshes.iter().map(|name| name.to_string()).collect(),
+            children: children.to_vec(),
+        }
+    }
+
+    pub fn translation(x: f32, y: f32, z: f32) -> [[f32; 4]; 4] {
+        [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [x, y, z, 1.0]]
+    }
+
+    pub fn assert_translation(matrix: &[[f32; 4]; 4], expected: [f32; 3]) {
+        let actual = [matrix[3][0], matrix[3][1], matrix[3][2]];
+        for (actual, expected) in actual.into_iter().zip(expected) {
+            assert!((actual - expected).abs() < 1e-5, "expected {expected:?}, got {actual:?}");
+        }
+    }
+}
 
 #[cfg(test)]
 mod test {
     use super::*;
     use crate::asset::asset_types::scene_asset::{SceneAsset, SceneNodeAsset};
-    use cgmath::Matrix4;
 
     fn identity() -> [[f32; 4]; 4] {
-        *AsRef::<[[f32; 4]; 4]>::as_ref(&Matrix4::<f32>::from_scale(1.0))
-    }
-
-    fn translation(x: f32, y: f32, z: f32) -> [[f32; 4]; 4] {
-        *AsRef::<[[f32; 4]; 4]>::as_ref(&Matrix4::from_translation(cgmath::vec3(x, y, z)))
-    }
-
-    fn translation_of(matrix: &[[f32; 4]; 4]) -> [f32; 3] {
-        [matrix[3][0], matrix[3][1], matrix[3][2]]
-    }
-
-    fn assert_translation(matrix: &[[f32; 4]; 4], expected: [f32; 3]) {
-        let actual = translation_of(matrix);
-        for (actual, expected) in actual.into_iter().zip(expected) {
-            assert!(
-                (actual - expected).abs() < 1e-5,
-                "expected translation {expected:?}, got {actual:?}"
-            );
-        }
+        [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]
     }
 
     fn node(
@@ -279,106 +421,90 @@ mod test {
     }
 
     #[test]
-    fn groups_shared_mesh_instances() {
+    #[should_panic(expected = "out of range")]
+    fn root_out_of_range_panics() {
         let asset = SceneAsset {
-            nodes: vec![
-                node("root", translation(10.0, 0.0, 0.0), &["mesh.a"], &[1]),
-                node("child", translation(0.0, 2.0, 0.0), &["mesh.a"], &[]),
-                node("other", translation(-3.0, 0.0, 0.0), &["mesh.b"], &[]),
-            ],
-            roots: vec![0, 2],
+            nodes: vec![node("only", identity(), &["mesh.a"], &[])],
+            roots: vec![3],
         };
-        let graph = SceneGraph::from_asset(&asset);
 
-        let plans = graph.plan_mesh_batches();
-        assert_eq!(plans.len(), 2);
-
-        assert_eq!(plans[0].mesh_subasset_name, "mesh.a");
-        assert_eq!(plans[0].world_matrices.len(), 2);
-        assert_translation(&plans[0].world_matrices[0], [10.0, 0.0, 0.0]);
-        assert_translation(&plans[0].world_matrices[1], [10.0, 2.0, 0.0]);
-
-        assert_eq!(plans[1].mesh_subasset_name, "mesh.b");
-        assert_eq!(plans[1].world_matrices.len(), 1);
-        assert_translation(&plans[1].world_matrices[0], [-3.0, 0.0, 0.0]);
+        let _ = SceneGraph::from_asset(&asset);
     }
 
     #[test]
-    fn preserves_first_seen_order() {
+    #[should_panic(expected = "references child")]
+    fn child_out_of_range_panics() {
+        let asset = SceneAsset {
+            nodes: vec![node("only", identity(), &["mesh.a"], &[3])],
+            roots: vec![0],
+        };
+
+        let _ = SceneGraph::from_asset(&asset);
+    }
+
+    #[test]
+    #[should_panic(expected = "multiple parents")]
+    fn multiple_parents_panic() {
         let asset = SceneAsset {
             nodes: vec![
-                node("z-first", identity(), &["mesh.z"], &[]),
-                node("a-second", identity(), &["mesh.a"], &[]),
+                node("a", identity(), &[], &[2]),
+                node("b", identity(), &[], &[2]),
+                node("shared", identity(), &["mesh.a"], &[]),
             ],
             roots: vec![0, 1],
         };
-        let graph = SceneGraph::from_asset(&asset);
 
-        let plans = graph.plan_mesh_batches();
-        assert_eq!(plans.len(), 2);
-        assert_eq!(plans[0].mesh_subasset_name, "mesh.z");
-        assert_eq!(plans[1].mesh_subasset_name, "mesh.a");
+        let _ = SceneGraph::from_asset(&asset);
     }
 
     #[test]
-    fn repeated_primitive_on_same_node_merges() {
+    #[should_panic(expected = "is also a child")]
+    fn root_that_is_a_child_panics() {
         let asset = SceneAsset {
-            nodes: vec![node(
-                "multi",
-                identity(),
-                &["mesh.a", "mesh.a"],
-                &[],
-            )],
+            nodes: vec![
+                node("parent", identity(), &[], &[1]),
+                node("child", identity(), &["mesh.a"], &[]),
+            ],
+            roots: vec![0, 1],
+        };
+
+        let _ = SceneGraph::from_asset(&asset);
+    }
+
+    #[test]
+    #[should_panic(expected = "listed more than once")]
+    fn duplicate_root_panics() {
+        let asset = SceneAsset {
+            nodes: vec![node("only", identity(), &["mesh.a"], &[])],
+            roots: vec![0, 0],
+        };
+
+        let _ = SceneGraph::from_asset(&asset);
+    }
+
+    #[test]
+    #[should_panic(expected = "not reachable from any root")]
+    fn unreachable_node_panics() {
+        let asset = SceneAsset {
+            nodes: vec![
+                node("root", identity(), &["mesh.a"], &[]),
+                node("orphan", identity(), &["mesh.b"], &[]),
+            ],
+            roots: vec![0],
+        };
+
+        let _ = SceneGraph::from_asset(&asset);
+    }
+
+    #[test]
+    #[should_panic(expected = "out of range")]
+    fn node_access_out_of_range_panics() {
+        let asset = SceneAsset {
+            nodes: vec![node("only", identity(), &["mesh.a"], &[])],
             roots: vec![0],
         };
         let graph = SceneGraph::from_asset(&asset);
 
-        let plans = graph.plan_mesh_batches();
-        assert_eq!(plans.len(), 1);
-        assert_eq!(plans[0].world_matrices.len(), 2);
-        assert_eq!(plans[0].world_matrices[0], plans[0].world_matrices[1]);
-    }
-
-    #[test]
-    fn empty_scene_produces_no_batches() {
-        let asset = SceneAsset {
-            nodes: Vec::new(),
-            roots: Vec::new(),
-        };
-        let graph = SceneGraph::from_asset(&asset);
-
-        assert!(graph.plan_mesh_batches().is_empty());
-    }
-
-    #[test]
-    fn per_mesh_matrix_order_matches_extraction_order() {
-        let asset = SceneAsset {
-            nodes: vec![
-                node("a0", translation(1.0, 0.0, 0.0), &["mesh.a"], &[1]),
-                node("a1", translation(0.0, 2.0, 0.0), &["mesh.a"], &[]),
-                node("b0", translation(0.0, 0.0, 3.0), &["mesh.b"], &[]),
-                node("a2", translation(4.0, 0.0, 0.0), &["mesh.a"], &[]),
-            ],
-            roots: vec![0, 2, 3],
-        };
-        let graph = SceneGraph::from_asset(&asset);
-
-        // Expected world matrices, written out instead of re-derived from
-        // `mesh_instances`, so a wrong extraction order cannot hide behind the
-        // same order in both views.
-        let plans = graph.plan_mesh_batches();
-        assert_eq!(
-            plans
-                .iter()
-                .map(|plan| plan.mesh_subasset_name)
-                .collect::<Vec<_>>(),
-            vec!["mesh.a", "mesh.b"]
-        );
-        assert_eq!(plans[0].world_matrices.len(), 3);
-        assert_translation(&plans[0].world_matrices[0], [1.0, 0.0, 0.0]);
-        assert_translation(&plans[0].world_matrices[1], [1.0, 2.0, 0.0]);
-        assert_translation(&plans[0].world_matrices[2], [4.0, 0.0, 0.0]);
-        assert_eq!(plans[1].world_matrices.len(), 1);
-        assert_translation(&plans[1].world_matrices[0], [0.0, 0.0, 3.0]);
+        let _ = graph.node(1);
     }
 }
