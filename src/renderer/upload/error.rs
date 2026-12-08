@@ -1,6 +1,9 @@
 use crate::{
-    asset::error::AssetError,
-    renderer::resources::bindless::BindlessError,
+    asset::{
+        asset_types::texture_asset::TextureDimension,
+        error::AssetError,
+    },
+    renderer::resources::bindless::{BindlessError, SampledTextureType},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -60,6 +63,18 @@ pub enum UploadError {
 
     #[error("texture '{name}' declares more mip levels than its size allows (mip {level})")]
     MipChainTooLong { name: String, level: u32 },
+
+    #[error("texture '{name}' has dimension {dimension:?}, which has no bindless sampled-texture view")]
+    UnsupportedTextureDimension {
+        name: String,
+        dimension: TextureDimension,
+    },
+
+    #[error("texture '{name}' cannot be uploaded as a {view_type:?} bindless sampled texture")]
+    IncompatibleTextureView {
+        name: String,
+        view_type: SampledTextureType,
+    },
 
     #[error(transparent)]
     Bindless(#[from] BindlessError),

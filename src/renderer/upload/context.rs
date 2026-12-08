@@ -2,7 +2,7 @@ use crate::{
     asset::asset_types::texture_asset::TextureAsset,
     renderer::{
         resources::{
-            bindless::{BindlessResources, SamplerHandle},
+            bindless::{BindlessResources, SampledTextureType, SamplerHandle},
             sampler::SamplerDescription,
         },
         upload::{
@@ -73,22 +73,60 @@ impl<'a> UploadContext<'a> {
     /// Upload a texture asset and register it (and its sampler) in the bindless
     /// table.
     ///
-    /// Create the texture and the view, and allocate the bindless slot and
-    /// register the sampler the asset describes in that order.
-    /// 
-    /// NOTE: The bindless table only holds `texture_2d_array` bindings, so this
-    /// upload path creates only 2D views to textures. A pass that needs other
-    /// views (the skybox) must manage on its own.
+    /// The bindless view type is inferred from the asset:
+    /// - a `D3` asset binds as a 3D view;
+    /// - a `D2` asset with only one layer binds as a simple 2D texture;
+    /// - a `D2` asset with more than one layer binds as a 2D array view;
+    /// - `D1` assets have no bindless binding array and return
+    /// [`UploadError::UnsupportedTextureDimension`].
+    ///
+    /// Use [`Self::upload_texture_with_view`] when a specific view is needed,
+    /// such as a cube map.
     pub fn upload_texture(
         &mut self,
         name: &str,
         asset: &TextureAsset,
     ) -> Result<TextureBinding, UploadError> {
+        let view_type = SampledTextureType::for_asset(asset).ok_or_else(|| {
+            UploadError::UnsupportedTextureDimension {
+                name: name.to_string(),
+                dimension: asset.dimension,
+            }
+        })?;
+        self.upload_texture_with_view(name, asset, view_type)
+    }
+
+    /// Upload a texture asset with an explicit bindless view type.
+    ///
+    /// The view is created with `view_type`'s dimension and registered in that
+    /// type's bindless table. `view_type` must be compatible with the asset
+    /// (see [`SampledTextureType::is_compatible_with`]). Otherwise
+    /// [`UploadError::IncompatibleTextureView`] is returned before any GPU
+    /// resource is created.
+    pub fn upload_texture_with_view(
+        &mut self,
+        name: &str,
+        asset: &TextureAsset,
+        view_type: SampledTextureType,
+    ) -> Result<TextureBinding, UploadError> {
+        if !view_type.is_compatible_with(asset) {
+            return Err(UploadError::IncompatibleTextureView {
+                name: name.to_string(),
+                view_type,
+            });
+        }
+
         let texture = asset.upload(name, self)?;
 
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some(name),
+            dimension: Some(view_type.into()),
+            ..Default::default()
+        });
 
-        let handle = self.bindless.create_sampled_texture(view.clone())?;
+        let handle = self
+            .bindless
+            .register_sampled_texture(view.clone(), view_type)?;
         let sampler = self
             .bindless
             .create_sampler(self.device, asset.sampler.clone().into())?;
