@@ -2,22 +2,39 @@ use crate::renderer::{
     pipeline::{
         key::{PipelineKey, PipelineLayoutKey},
         library::PipelineLibrary,
-        rasterizer_pipeline::{RasterizerPipeline, RasterizerPipelineDescriptor, RasterizerPipelineDescriptorBuilder, UseRasterizerPipeline},
+        rasterizer_pipeline::{
+            RasterizerPipeline, RasterizerPipelineDescriptor, RasterizerPipelineDescriptorBuilder,
+            UseRasterizerPipeline,
+        },
+        recipe::bindless_resources_shader_module,
         vertex_streams::VertexStreamsDescriptor,
     },
-    resources::{bindless::{BindlessResources, SamplerHandle}, sampler::SamplerDescription},
+    resources::{
+        bindless::{SampledTextureHandle, SampledTextureType, SamplerHandle},
+        sampler::SamplerDescription,
+    },
 };
 
+/// Immediate data consumed by the skybox shader.
+///
+/// Both indices refer to the global bindless table: the texture index selects a
+/// slot in the cube-texture array, the sampler index a slot in the sampler
+/// array. The layout mirrors `SkyboxImmediates` in `skybox_shaders.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct SkyboxImmediates {
+    texture_index: u32,
+    sampler_index: u32,
+}
 
 pub struct SkyboxManager {
-    skybox_textures: Option<wgpu::TextureView>,
+    /// Bindless handle of the cube map, set by [`Self::set_texture`].
+    skybox_texture: Option<SampledTextureHandle>,
+    /// Bindless sampler used to sample the cube map.
     skybox_sampler: SamplerHandle,
-    skybox_bindgroup_layout: wgpu::BindGroupLayout,
-    skybox_bind_group: Option<wgpu::BindGroup>,
 }
 
 impl SkyboxManager {
-
     /// Sampler state the skybox samples its cube map with.
     pub const SAMPLER: SamplerDescription = SamplerDescription {
         address_mode: [wgpu::AddressMode::Repeat, wgpu::AddressMode::Repeat, wgpu::AddressMode::Repeat ],
@@ -29,49 +46,41 @@ impl SkyboxManager {
         border_color: None
     };
 
-    const DBG_SKYBOX: [wgpu::BindGroupLayoutEntry; 2] = [
-        wgpu::BindGroupLayoutEntry{
-            binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-            ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::Cube, multisampled: false },
-            count: None
-        },
-        wgpu::BindGroupLayoutEntry{
-            binding: 1,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-            count: None
-        }
-    ];
-    const DBGL_SKYBOX: wgpu::BindGroupLayoutDescriptor<'static> = wgpu::BindGroupLayoutDescriptor {
-        label: Some("Skybox Descriptor Set Layout"),
-        entries: &Self::DBG_SKYBOX,
-    };
-
     /// Create the skybox manager.
-    /// 
+    ///
     /// Pipeline and its layout will be registered to [`PipelineLibrary`], and
     /// old resources sharing their keys will be replaced.
     ///
     /// `skybox_sampler` must be a handle from the bindless sampler table,
     /// typically obtained via `UploadContext::upload_sampler(SkyboxManager::SAMPLER)`.
+    ///
+    /// The skybox pipeline uses the global bindless table at group 0 and the
+    /// camera uniform at group 1; groups 2 and 3 are unused.
     pub fn new(
         device: &wgpu::Device,
+        bindless_bind_group_layout: &wgpu::BindGroupLayout,
         camera_bind_group_layout: &wgpu::BindGroupLayout,
         color_attachment_format: wgpu::TextureFormat,
         depth_attachment_format: wgpu::TextureFormat,
         pipelines: &mut PipelineLibrary,
         skybox_sampler: SamplerHandle,
     ) -> Self {
-        let skybox_bindgroup_layout = device.create_bind_group_layout(&Self::DBGL_SKYBOX);
-
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Skybox Pipeline Layout"),
-            bind_group_layouts: &[None, Some(camera_bind_group_layout), None, Some(&skybox_bindgroup_layout)],
-            immediate_size: 0
+            bind_group_layouts: &[
+                Some(bindless_bind_group_layout),
+                Some(camera_bind_group_layout),
+                None,
+                None,
+            ],
+            immediate_size: std::mem::size_of::<SkyboxImmediates>() as u32,
         });
 
-        let shader_module = device.create_shader_module(wgpu::include_wgsl!("../pipeline/shaders/skybox_shaders.wgsl"));
+        let shader_module = bindless_resources_shader_module(
+            device,
+            "Skybox shader",
+            include_str!("../pipeline/shaders/skybox_shaders.wgsl"),
+        );
         let targets = [Some(wgpu::ColorTargetState {
             format: color_attachment_format,
             blend: None,
@@ -106,59 +115,31 @@ impl SkyboxManager {
         );
 
         Self {
-            skybox_textures: None,
+            skybox_texture: None,
             skybox_sampler,
-            skybox_bindgroup_layout,
-            skybox_bind_group: None,
         }
     }
 
-    /// Set a cube map texture to be the skybox texture.
+    /// Set the cube map sampled by the skybox.
     ///
-    /// Builds the cube view and the bind group once; [`Self::draw_skybox`] then
-    /// only binds them.
-    ///
-    /// Note: the bindless resource manager only handles 2D textures, and cube
-    /// maps must be handled separately.
-    pub fn set_texture(
-        &mut self,
-        device: &wgpu::Device,
-        bindless: &BindlessResources,
-        texture: wgpu::Texture,
-    ) {
-        assert_eq!(texture.depth_or_array_layers(), 6);
-        let view = texture.create_view(&wgpu::TextureViewDescriptor{
-            dimension: Some(wgpu::TextureViewDimension::Cube),
-            ..Default::default()
-        });
-        let sampler = bindless
-            .sampler(self.skybox_sampler)
-            .expect("the skybox sampler should be registered in the bindless table");
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Skybox bind group"),
-            layout: &self.skybox_bindgroup_layout,
-            entries: &[
-                wgpu::BindGroupEntry{
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry{
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(sampler),
-                }
-            ]
-        });
-
-        self.skybox_textures = Some(view);
-        self.skybox_bind_group = Some(bind_group);
+    /// The handle must refer to the bindless cube-texture table. The texture
+    /// itself is owned by the bindless table (through its `TextureView`), so the
+    /// caller does not need to keep a separate `wgpu::Texture`.
+    pub fn set_texture(&mut self, texture: SampledTextureHandle) {
+        assert_eq!(
+            texture.view_type(),
+            SampledTextureType::Cube,
+            "the skybox needs a bindless cube texture"
+        );
+        self.skybox_texture = Some(texture);
     }
 
     /// Draw skybox on the given render pass.
-    /// 
+    ///
     /// The render pass has to be started with the same color and depth format
-    /// specified by the constructor.
-    /// Camera bind group must be bound, possibly via `SceneContext::bind_globals`.
-    /// The fourth bind group will be mutated by the draw call.
+    /// specified by the constructor. Bind group 0 (bindless) and group 1
+    /// (camera) must already be bound, e.g. via
+    /// [`crate::renderer::scene::context::SceneContext::bind_globals`].
     pub fn draw_skybox(
         &self,
         pipelines: &PipelineLibrary,
@@ -168,12 +149,16 @@ impl SkyboxManager {
             .get(PipelineKey::Skybox, VertexStreamsDescriptor::EMPTY, PipelineLayoutKey::Skybox)
             .expect("skybox pipeline should be registered");
 
-        let bind_group = self
-            .skybox_bind_group
-            .as_ref()
+        let texture = self
+            .skybox_texture
             .expect("set skybox texture before drawing.");
-        rp.set_bind_group(3, bind_group, &[]);
+        let immediates = SkyboxImmediates {
+            texture_index: texture.index() as u32,
+            sampler_index: self.skybox_sampler.index() as u32,
+        };
+
         rp.set_rasterizer_pipeline(pipeline);
+        rp.set_immediates(0, bytemuck::bytes_of(&immediates));
         rp.draw(0..36, 0..1);
     }
 }

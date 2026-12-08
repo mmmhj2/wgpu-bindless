@@ -606,7 +606,10 @@ mod test {
         AnimationClip::new(
             name.to_string(),
             rig(rig_name),
-            Some(SampledTextureHandle::new(42, wgpu::TextureViewDimension::D2)),
+            Some(SampledTextureHandle::new(
+                42,
+                crate::renderer::resources::bindless::SampledTextureType::D2,
+            )),
             None,
             frames,
             fps,
@@ -759,8 +762,14 @@ mod test {
         AnimationClip::new(
             name.to_string(),
             rig(rig_name),
-            joints.map(|idx| SampledTextureHandle::new(idx, wgpu::TextureViewDimension::D2)),
-            weights.map(|idx| SampledTextureHandle::new(idx, wgpu::TextureViewDimension::D2)),
+            joints.map(|idx| SampledTextureHandle::new(
+                idx,
+                crate::renderer::resources::bindless::SampledTextureType::D2,
+            )),
+            weights.map(|idx| SampledTextureHandle::new(
+                idx,
+                crate::renderer::resources::bindless::SampledTextureType::D2,
+            )),
             30,
             30.0,
         )

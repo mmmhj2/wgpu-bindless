@@ -1,5 +1,7 @@
 use crate::renderer::resources::{
-    bindless::{BindlessError, BindlessResources, SampledTextureHandle, SamplerHandle},
+    bindless::{
+        BindlessError, BindlessResources, SampledTextureHandle, SampledTextureType, SamplerHandle,
+    },
     sampler::SamplerDescription,
 };
 
@@ -22,6 +24,9 @@ impl PBRMaterial {
         normal_sp: SamplerHandle,
         mrao_sp: SamplerHandle,
     ) -> Self {
+        assert_eq!(diffuse_tx.view_type(), SampledTextureType::D2);
+        assert_eq!(normal_tx.view_type(), SampledTextureType::D2);
+        assert_eq!(mrao_tx.view_type(), SampledTextureType::D2);
         Self { diffuse_tx, normal_tx, mrao_tx, diffuse_sp, normal_sp, mrao_sp }
     }
 
@@ -42,16 +47,16 @@ impl PBRMaterial {
         };
 
         if let Some(df) = diffuse {
-            ret.diffuse_tx = manager.create_sampled_texture(df.0)?;
+            ret.diffuse_tx = manager.register_sampled_texture(df.0, SampledTextureType::D2)?;
             if let Some(s) = df.1 { ret.diffuse_sp = manager.create_sampler(d, s)? }
         }
 
         if let Some(n) = normal {
-            ret.normal_tx = manager.create_sampled_texture(n.0)?;
+            ret.normal_tx = manager.register_sampled_texture(n.0, SampledTextureType::D2)?;
             if let Some(s) = n.1 { ret.normal_sp = manager.create_sampler(d, s)? }
         }
         if let Some(m) = mrao {
-            ret.mrao_tx = manager.create_sampled_texture(m.0)?;
+            ret.mrao_tx = manager.register_sampled_texture(m.0, SampledTextureType::D2)?;
             if let Some(s) = m.1 { ret.mrao_sp = manager.create_sampler(d, s)? }
         }
 

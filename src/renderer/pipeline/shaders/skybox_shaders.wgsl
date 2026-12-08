@@ -50,10 +50,12 @@ struct Camera {
 };
 @group(1) @binding(0)
 var<uniform> camera: Camera;
-@group(3) @binding(0)
-var skybox_tx: texture_cube<f32>;
-@group(3) @binding(1)
-var skybox_sp: sampler;
+
+struct SkyboxImmediates {
+    texture_index: u32,
+    sampler_index: u32
+};
+var<immediate> skybox_immediates: SkyboxImmediates;
 
 struct VertexOutput {
     @builtin(position) clip_position: vec4f,
@@ -74,5 +76,9 @@ fn vs_main(
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    return textureSample(skybox_tx, skybox_sp, in.uvw);
+    return textureSample(
+        bindless_textures_cube[skybox_immediates.texture_index],
+        bindless_samplers[skybox_immediates.sampler_index],
+        in.uvw
+    );
 }
