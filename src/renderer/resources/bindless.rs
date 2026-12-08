@@ -1,9 +1,7 @@
 use std::{cell::RefCell, collections::HashMap, num::NonZeroU32};
 
 use crate::{
-    asset::asset_types::texture_asset::{TextureAsset, TextureDimension, TextureFormat},
-    renderer::{resources::sampler::SamplerDescription, upload::texture::create_texture},
-    util::slot_table::SlotTable,
+    asset::asset_types::texture_asset::{TextureAsset, TextureDimension, TextureFormat}, renderer::{resources::sampler::SamplerDescription, upload::texture::create_texture}, static_assert, util::slot_table::SlotTable,
 };
 
 /// Bindless texture and sampler array capacities.
@@ -14,10 +12,7 @@ pub const MAX_CUBE_TEXTURE_SLOTS: usize = 64;
 pub const MAX_TOTAL_TEXTURE_SLOTS: usize = MAX_2D_TEXTURE_SLOTS + MAX_2D_ARRAY_TEXTURE_SLOTS + MAX_3D_TEXTURE_SLOTS + MAX_CUBE_TEXTURE_SLOTS;
 pub const MAX_SAMPLER_SLOTS: usize = 128;
 
-#[allow(dead_code)]
-const fn slot_size_assertion() {
-    assert!(MAX_TOTAL_TEXTURE_SLOTS.is_multiple_of(64));
-}
+static_assert!(MAX_TOTAL_TEXTURE_SLOTS.is_multiple_of(64));
 
 const TEXTURE_BITFIELD_WORDS: usize = MAX_TOTAL_TEXTURE_SLOTS / 64;
 const SAMPLER_BITFIELD_WORDS: usize = MAX_SAMPLER_SLOTS / 64;
