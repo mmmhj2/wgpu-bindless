@@ -23,7 +23,7 @@ use crate::{
         },
         pipeline::pbr_material::PBRMaterial,
         resources::{
-            bindless::SampledTextureHandle,
+            bindless_handles::SampledTextureHandle,
             rig_resolution::{RigResolution, RigStages},
             scene_plan::{DrawUnitPlan, PlanError, PrepareReport, ScenePlan},
         },

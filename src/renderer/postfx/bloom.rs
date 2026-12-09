@@ -7,7 +7,7 @@ use crate::renderer::{
         framebuffers::FramebufferMipChain,
         postfx_stack::{OutputMode, PostFxContext, PostFxPass, PostFxResourceCache},
     },
-    resources::bindless::SamplerHandle,
+    resources::bindless_handles::SamplerHandle,
 };
 
 /// Push constants consumed by the bloom shaders.

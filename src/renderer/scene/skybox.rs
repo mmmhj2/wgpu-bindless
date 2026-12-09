@@ -10,7 +10,7 @@ use crate::renderer::{
         vertex_streams::VertexStreamsDescriptor,
     },
     resources::{
-        bindless::{SampledTextureHandle, SampledTextureType, SamplerHandle},
+        bindless_handles::{SampledTextureHandle, SampledTextureType, SamplerHandle},
         sampler::SamplerDescription,
     },
 };

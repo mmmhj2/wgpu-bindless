@@ -5,7 +5,7 @@ use crate::renderer::{
         build_context::{POSTFX_LINEAR_SAMPLER, PostFxBuildContext},
         postfx_stack::{PostFxContext, PostFxPass, PostFxResourceCache},
     },
-    resources::bindless::SamplerHandle,
+    resources::bindless_handles::SamplerHandle,
 };
 
 /// Push constants consumed by the tonemapping shader.

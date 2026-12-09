@@ -1,7 +1,7 @@
 use std::{cell::RefCell, collections::HashMap, num::{NonZero, NonZeroU32}};
 
 use crate::{
-    asset::asset_types::texture_asset::{TexelData, TextureAsset, TextureDimension, TextureFormat}, renderer::{resources::sampler::SamplerDescription, upload::texture::create_texture}, static_assert, util::slot_table::SlotTable,
+    asset::asset_types::texture_asset::{TexelData, TextureAsset, TextureDimension, TextureFormat}, renderer::{resources::{bindless_handles::{SampledTextureHandle, SampledTextureType, SamplerHandle, StorageBufferHandle}, sampler::SamplerDescription}, upload::texture::create_texture}, static_assert, util::slot_table::SlotTable,
 };
 
 /// Bindless sampled-texture and sampler array capacities.
@@ -27,109 +27,6 @@ static_assert!(MAX_2D_TEXTURE_SLOTS.is_multiple_of(64),
     MAX_CUBE_TEXTURE_SLOTS.is_multiple_of(64),
     MAX_SAMPLER_SLOTS.is_multiple_of(64)
 );
-
-/// The view dimension a sampled texture is registered under.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SampledTextureType {
-    D2,
-    D2Array,
-    D3,
-    Cube,
-}
-
-impl From<SampledTextureType> for wgpu::TextureViewDimension {
-    fn from(v: SampledTextureType) -> Self {
-        match v {
-            SampledTextureType::D2 => wgpu::TextureViewDimension::D2,
-            SampledTextureType::D2Array => wgpu::TextureViewDimension::D2Array,
-            SampledTextureType::D3 => wgpu::TextureViewDimension::D3,
-            SampledTextureType::Cube => wgpu::TextureViewDimension::Cube,
-        }
-    }
-}
-
-impl SampledTextureType {
-    /// Number of slots this type owns in the bindless table.
-    pub const fn max_slots(self) -> usize {
-        match self {
-            Self::D2 => MAX_2D_TEXTURE_SLOTS,
-            Self::D2Array => MAX_2D_ARRAY_TEXTURE_SLOTS,
-            Self::D3 => MAX_3D_TEXTURE_SLOTS,
-            Self::Cube => MAX_CUBE_TEXTURE_SLOTS,
-        }
-    }
-
-    /// Infer the natural bindless view type of an asset.
-    ///
-    /// `D2 { array: Some(..) }` is a 2D array, `D2 { array: None }` is a plain
-    /// 2D texture. Returns `None` for `D1`, which has no bindless binding array.
-    pub fn for_asset(asset: &TextureAsset) -> Option<Self> {
-        match asset.dimension {
-            TextureDimension::D1 { .. } => None,
-            TextureDimension::D2 { array: Some(_), .. } => Some(Self::D2Array),
-            TextureDimension::D2 { array: None, .. } => Some(Self::D2),
-            TextureDimension::D3 { .. } => Some(Self::D3),
-        }
-    }
-
-    /// Whether `asset` can be viewed as this dimension.
-    pub fn is_compatible_with(self, asset: &TextureAsset) -> bool {
-        match (self, asset.dimension) {
-            (Self::D2, TextureDimension::D2 { array, .. }) => {
-                array.map_or(1, NonZero::get) == 1
-            },
-            (Self::D2Array, TextureDimension::D2 { .. }) => true,
-            (Self::D3, TextureDimension::D3 { .. }) => true,
-            (Self::Cube, TextureDimension::D2 { width, height, array }) => {
-                array.is_some_and(|layers| layers.get() == 6) && width == height
-            },
-            _ => false,
-        }
-    }
-}
-
-/// A slot in one of the bindless sampled-texture tables.
-///
-/// TODO: generation-based handles. This is a bare slot index plus a type tag,
-/// so a freed slot reused by a different texture silently aliases every stale
-/// handle (the classic ABA problem). It is currently masked only by the fact
-/// that nothing but tests ever frees a slot. Pack `index + generation` into the
-/// handle, store a per-slot generation in `SlotTable` that is bumped on
-/// removal, and resolve handles through a checked lookup instead of trusting
-/// the index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SampledTextureHandle {
-    index: usize,
-    view_type: SampledTextureType,
-}
-
-impl SampledTextureHandle {
-    pub(crate) fn new(index: usize, view_type: SampledTextureType) -> Self {
-        Self { index, view_type }
-    }
-
-    /// Slot index within the table of [`Self::view_type`].
-    pub fn index(self) -> usize { self.index }
-
-    /// The binding array this handle belongs to.
-    pub fn view_type(self) -> SampledTextureType { self.view_type }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SamplerHandle(u32);
-
-impl SamplerHandle {
-    pub fn index(self) -> usize { self.0 as usize }
-    fn from_index(index: usize) -> Self { Self(index as u32) }
-}
-
-/// Reserved for future bindless SSBO support.
-///
-/// No storage buffer binding is part of the bindless layout yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct StorageBufferHandle {
-    _private: (),
-}
 
 #[derive(Debug, thiserror::Error)]
 pub enum BindlessError {
@@ -260,7 +157,7 @@ impl BindlessResources {
             default_2d_array_texture: SampledTextureHandle::new(0, SampledTextureType::D2Array),
             default_3d_texture: SampledTextureHandle::new(0, SampledTextureType::D3),
             default_cube_texture: SampledTextureHandle::new(0, SampledTextureType::Cube),
-            default_sampler: SamplerHandle(0),
+            default_sampler: SamplerHandle::new(0),
             bind_group_layout: device.create_bind_group_layout(&Self::BGLD_BINDLESS),
             cached_bind_group: RefCell::new(None),
         };
@@ -456,7 +353,7 @@ impl BindlessResources {
         self.cached_bind_group.replace(None);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor::from(&desc));
         let index = self.samplers.insert(sampler).ok_or(BindlessError::TableFull)?;
-        let handle = SamplerHandle::from_index(index);
+        let handle = SamplerHandle::new(index);
         self.sampler_by_desc.insert(desc, handle);
         Ok(handle)
     }

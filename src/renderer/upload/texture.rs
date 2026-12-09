@@ -3,7 +3,7 @@ use std::num::NonZero;
 use crate::{
     asset::asset_types::texture_asset::{TexelData, TextureAsset},
     renderer::{
-        resources::bindless::{SampledTextureHandle, SamplerHandle},
+        resources::bindless_handles::{SampledTextureHandle, SamplerHandle},
         upload::error::UploadError,
     },
 };

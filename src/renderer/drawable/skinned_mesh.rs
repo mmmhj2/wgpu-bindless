@@ -615,7 +615,7 @@ impl DrawableMesh for AnimatedMesh {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::renderer::resources::bindless::SampledTextureHandle;
+    use crate::renderer::resources::bindless_handles::SampledTextureHandle;
 
     #[test]
     fn missing_joints_encode_the_identity_sentinel() {
@@ -633,7 +633,7 @@ mod test {
         let frame = TrackSample::new(
             SampledTextureHandle::new(
                 42,
-                crate::renderer::resources::bindless::SampledTextureType::D2,
+                crate::renderer::resources::bindless_handles::SampledTextureType::D2,
             ),
             1.5,
         );

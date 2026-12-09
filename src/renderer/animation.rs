@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 
-use crate::renderer::resources::bindless::SampledTextureHandle;
+use crate::renderer::resources::bindless_handles::SampledTextureHandle;
 
 /// Upper bound applied to one [`AnimationManager::update`] step, in seconds.
 ///
@@ -608,7 +608,7 @@ mod test {
             rig(rig_name),
             Some(SampledTextureHandle::new(
                 42,
-                crate::renderer::resources::bindless::SampledTextureType::D2,
+                crate::renderer::resources::bindless_handles::SampledTextureType::D2,
             )),
             None,
             frames,
@@ -764,11 +764,11 @@ mod test {
             rig(rig_name),
             joints.map(|idx| SampledTextureHandle::new(
                 idx,
-                crate::renderer::resources::bindless::SampledTextureType::D2,
+                crate::renderer::resources::bindless_handles::SampledTextureType::D2,
             )),
             weights.map(|idx| SampledTextureHandle::new(
                 idx,
-                crate::renderer::resources::bindless::SampledTextureType::D2,
+                crate::renderer::resources::bindless_handles::SampledTextureType::D2,
             )),
             30,
             30.0,

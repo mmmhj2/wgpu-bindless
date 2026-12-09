@@ -1,3 +1,4 @@
+pub mod bindless_handles;
 pub mod bindless;
 pub mod camera;
 pub mod gpu_asset_store;

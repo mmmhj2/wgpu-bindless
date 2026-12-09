@@ -1,6 +1,9 @@
 use crate::renderer::resources::{
     bindless::{
-        BindlessError, BindlessResources, SampledTextureHandle, SampledTextureType, SamplerHandle,
+        BindlessError, BindlessResources,
+    },
+    bindless_handles::{
+        SampledTextureHandle, SampledTextureType, SamplerHandle,
     },
     sampler::SamplerDescription,
 };

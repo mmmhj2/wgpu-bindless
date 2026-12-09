@@ -2,7 +2,8 @@ use crate::{
     asset::asset_types::texture_asset::TextureAsset,
     renderer::{
         resources::{
-            bindless::{BindlessResources, SampledTextureType, SamplerHandle},
+            bindless::BindlessResources,
+            bindless_handles::{SampledTextureType, SamplerHandle},
             sampler::SamplerDescription,
         },
         upload::{

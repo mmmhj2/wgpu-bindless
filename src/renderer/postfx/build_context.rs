@@ -1,7 +1,8 @@
 use crate::renderer::{
     postfx::postfx_stack::{PostFxPass, PostFxStack},
     resources::{
-        bindless::{BindlessResources, SamplerHandle},
+        bindless::BindlessResources,
+        bindless_handles::SamplerHandle,
         sampler::SamplerDescription,
     },
 };

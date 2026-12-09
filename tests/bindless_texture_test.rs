@@ -16,7 +16,8 @@ mod test {
             context::gpu_context::GpuContext,
             pipeline::library::{PipelineLibrary, SceneBindGroupLayouts},
             resources::{
-                bindless::{BindlessResources, SampledTextureType},
+                bindless::BindlessResources, 
+                bindless_handles::SampledTextureType,
                 camera::CameraManager,
                 lighting::LightingManager,
                 mesh_layout::MeshLayout,

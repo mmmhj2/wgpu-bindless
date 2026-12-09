@@ -4,7 +4,7 @@ use crate::{
     asset::asset_types::animation_asset::MAX_MORPH_TARGETS,
     renderer::{
         pipeline::vertex_streams::{VertexSlotBuffers, VertexStreamsDescriptor},
-        resources::bindless::SampledTextureHandle,
+        resources::bindless_handles::SampledTextureHandle,
     },
 };
 

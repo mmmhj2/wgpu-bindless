@@ -12,7 +12,7 @@ use rust_renderer::{
             bloom::BloomPass,
             tonemap::AcesTonemapPass
         }, resources::{
-            bindless::SampledTextureType,
+            bindless_handles::SampledTextureType,
             camera::{CameraPerspective, CameraPerspectiveBuilder, HasViewMatrix},
             lighting::{Light, LightKindEnum},
         }, scene::skybox::SkyboxManager, window::RendererState

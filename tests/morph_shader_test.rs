@@ -15,7 +15,10 @@ mod test {
                 compute_library::{ComputePipelineKey, ComputePipelineLibrary},
                 vertex_streams::VertexAttribute,
             },
-            resources::bindless::{BindlessResources, SampledTextureHandle},
+            resources::{
+                bindless::BindlessResources,
+                bindless_handles::SampledTextureHandle
+            },
             upload::{GpuAssetType, GpuMorphTargets, UploadContext},
         },
     };

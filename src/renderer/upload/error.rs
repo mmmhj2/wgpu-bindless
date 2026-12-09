@@ -3,7 +3,10 @@ use crate::{
         asset_types::texture_asset::TextureDimension,
         error::AssetError,
     },
-    renderer::resources::bindless::{BindlessError, SampledTextureType},
+    renderer::resources::{
+        bindless::BindlessError,
+        bindless_handles::SampledTextureType
+    },
 };
 
 #[derive(Debug, thiserror::Error)]
