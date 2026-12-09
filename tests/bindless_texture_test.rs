@@ -9,8 +9,11 @@ mod test {
     use std::num::NonZero;
 
     use rust_renderer::{
-        asset::asset_types::texture_asset::{
-            TexelData, TextureAsset, TextureDimension, TextureFormat,
+        asset::{
+            asset_types::texture_asset::{
+                MipmapLayerData, TexelData, TextureAsset, TextureDimension, TextureFormat,
+            },
+            importer::mipmap::{apply_policy, ImageMipmapGenerationPolicy},
         },
         renderer::{
             context::gpu_context::GpuContext,
@@ -23,7 +26,7 @@ mod test {
                 mesh_layout::MeshLayout,
             },
             scene::skybox::SkyboxManager,
-            upload::{UploadContext, UploadError},
+            upload::{create_texture, UploadContext, UploadError},
         },
     };
 
@@ -149,6 +152,90 @@ mod test {
                 SampledTextureType::Cube,
             ),
             Err(UploadError::IncompatibleTextureView { .. })
+        ));
+    }
+
+    /// A generated chain uploads all levels, and a chain the size cannot hold
+    /// is rejected before wgpu would panic on an invalid descriptor.
+    #[test]
+    fn uploads_generated_mip_chain_and_rejects_overlong_chain() {
+        let mut gpu = GpuContext::new();
+        pollster::block_on(gpu.create_device(None)).expect("failed to create Vulkan device");
+
+        let device = gpu.device();
+        let queue = gpu.queue();
+
+        let dimension = TextureDimension::d2(nz(4), nz(4));
+        let level0 = vec![128u8; 4 * 4 * 4].into_boxed_slice();
+        let texels = apply_policy(
+            ImageMipmapGenerationPolicy::GenerateIfMissing,
+            TextureFormat::Rgba8Unorm,
+            dimension,
+            level0,
+        )
+        .expect("mip generation should succeed");
+        let asset = TextureAsset {
+            format: TextureFormat::Rgba8Unorm,
+            dimension,
+            sampler: Default::default(),
+            texels,
+        };
+
+        let texture = create_texture(device, queue, "generated mip chain", &asset)
+            .expect("a generated chain should upload");
+        assert_eq!(texture.mip_level_count(), 3, "4x4 -> 2x2 -> 1x1");
+
+        // The skybox is a mipmapped cube: six square layers, halved per level.
+        let cube_dimension = TextureDimension::d2_array(nz(4), nz(4), nz(6));
+        let cube_texels = apply_policy(
+            ImageMipmapGenerationPolicy::GenerateIfMissing,
+            TextureFormat::Rgba8Unorm,
+            cube_dimension,
+            vec![64u8; 4 * 4 * 4 * 6].into_boxed_slice(),
+        )
+        .expect("cube mip generation should succeed");
+        let cube_asset = TextureAsset {
+            format: TextureFormat::Rgba8Unorm,
+            dimension: cube_dimension,
+            sampler: Default::default(),
+            texels: cube_texels,
+        };
+        let cube_texture = create_texture(device, queue, "generated cube chain", &cube_asset)
+            .expect("a mipmapped cube should upload");
+        assert_eq!(cube_texture.mip_level_count(), 3);
+        let _cube_view = cube_texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::Cube),
+            ..Default::default()
+        });
+
+        // 2x2 allows two levels; a third one is an asset error, not a panic.
+        let overlong = TextureAsset {
+            format: TextureFormat::Rgba8Unorm,
+            dimension: TextureDimension::d2(nz(2), nz(2)),
+            sampler: Default::default(),
+            texels: TexelData::Mipmapped(
+                vec![
+                    MipmapLayerData::new(vec![0u8; 2 * 2 * 4]),
+                    MipmapLayerData::new(vec![0u8; 4]),
+                    MipmapLayerData::new(vec![0u8; 4]),
+                ]
+                .into_boxed_slice(),
+            ),
+        };
+        assert!(matches!(
+            create_texture(device, queue, "overlong mip chain", &overlong),
+            Err(UploadError::MipChainTooLong { .. })
+        ));
+
+        let empty = TextureAsset {
+            format: TextureFormat::Rgba8Unorm,
+            dimension: TextureDimension::d2(nz(2), nz(2)),
+            sampler: Default::default(),
+            texels: TexelData::Mipmapped(Vec::new().into_boxed_slice()),
+        };
+        assert!(matches!(
+            create_texture(device, queue, "empty mip chain", &empty),
+            Err(UploadError::EmptyMipChain { .. })
         ));
     }
 

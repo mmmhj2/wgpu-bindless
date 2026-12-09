@@ -4,7 +4,7 @@ mod test {
     use rust_renderer::asset::{
         asset_loader::AssetLoader,
         asset_types::{Asset, scene_asset::SceneAsset, static_mesh_asset::StaticMeshAsset, texture_asset::{TexelData, TextureAsset, TextureDimension, TextureFormat}},
-        importer::{ColorSpace, gltf_importer::GltfImporter, image_file_importer::{ImageArrayImporter, ImageFileImporter}}
+        importer::{ColorSpace, gltf_importer::GltfImporter, image_file_importer::{ImageArrayImporter, ImageFileImporter, ImageMipmapGenerationPolicy}}
     };
 
     /// Prevent concurrent write on resources.
@@ -13,6 +13,30 @@ mod test {
         RESOURCE_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Assert the default policy produced the complete chain for `texture`.
+    fn assert_full_mip_chain(texture: &TextureAsset, bytes_per_texel: u32) {
+        let levels = match &texture.texels {
+            TexelData::Mipmapped(levels) => levels,
+            TexelData::Plain(_) => panic!("the default image import policy generates mipmaps"),
+        };
+        assert_eq!(levels.len() as u32, texture.dimension.max_mip_levels());
+
+        let mut width = texture.dimension.width().get();
+        let mut height = texture.dimension.height().expect("a 2D texture needs a height").get();
+        let layers = texture.dimension.depth_or_array_layers().map_or(1, |layers| layers.get());
+        for level in levels {
+            assert_eq!(
+                level.texels().len(),
+                (width * height * layers * bytes_per_texel) as usize,
+                "every level must match its halved dimension"
+            );
+            width = (width >> 1).max(1);
+            height = (height >> 1).max(1);
+        }
+
+        assert_eq!((width, height), (1, 1), "the chain ends at a single texel per layer");
     }
 
     #[test]
@@ -107,20 +131,38 @@ mod test {
             assert_eq!(texture.format, TextureFormat::Rgba8Srgb, "sRGB JPEGs import as RGBA8 sRGB");
             assert!(matches!(texture.dimension, TextureDimension::D2 { array: None, .. }));
             assert_eq!(texture.dimension.depth_or_array_layers(), None, "a single image is not an array slice");
-            let (width, height) = (
-                texture.dimension.width().get(),
-                texture.dimension.height().expect("a 2D texture needs a height").get()
-            );
-            let texels = match &texture.texels {
-                TexelData::Plain(texels) => texels,
-                TexelData::Mipmapped(_) => panic!("the image importer writes plain texel data"),
-            };
-            assert_eq!(texels.len(), (width * height * 4) as usize, "RGBA8 texels for every pixel");
+            assert_full_mip_chain(&texture, 4);
 
             texture.path().expect("asset path should present").to_path_buf()
         };
 
         Asset::load_from_disk(&texture).unwrap();
+    }
+
+    #[test]
+    fn import_single_image_discard_policy_keeps_plain_texels() {
+        let _guard = resource_lock();
+
+        let mut loader = AssetLoader::new();
+        loader.import(ImageFileImporter::with_mipmap_policy(
+            "resource/skybox/back.jpg",
+            ColorSpace::Srgb,
+            ImageMipmapGenerationPolicy::Discard,
+        )).expect("import should succeed");
+
+        let texture = loader.iter::<TextureAsset>()
+            .next()
+            .expect("some texture should be imported");
+        let (width, height) = (
+            texture.dimension.width().get(),
+            texture.dimension.height().expect("a 2D texture needs a height").get()
+        );
+        match &texture.texels {
+            TexelData::Plain(texels) => {
+                assert_eq!(texels.len(), (width * height * 4) as usize, "RGBA8 texels for every pixel");
+            }
+            TexelData::Mipmapped(_) => panic!("the discard policy must not generate mipmaps"),
+        }
     }
 
     #[test]
@@ -150,19 +192,7 @@ mod test {
                 Some(slices),
                 "one slice per cube face"
             );
-            let (width, height) = (
-                texture.dimension.width().get(),
-                texture.dimension.height().expect("a 2D texture needs a height").get()
-            );
-            let texels = match &texture.texels {
-                TexelData::Plain(texels) => texels,
-                TexelData::Mipmapped(_) => panic!("the image importer writes plain texel data"),
-            };
-            assert_eq!(
-                texels.len(),
-                (width * height * 4 * slices) as usize,
-                "every slice carries RGBA8 texels"
-            );
+            assert_full_mip_chain(&texture, 4);
 
             texture.path().expect("asset path should present").to_path_buf()
         };

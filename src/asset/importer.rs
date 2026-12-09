@@ -4,7 +4,10 @@ use crate::asset::{asset_types::Asset, error::ImportError};
 
 pub mod gltf_importer;
 pub mod image_file_importer;
+pub mod mipmap;
 pub mod vertex_reconditioner;
+
+pub use mipmap::ImageMipmapGenerationPolicy;
 
 /// How the texel data of an imported image should be interpreted by the GPU.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]

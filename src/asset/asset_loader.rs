@@ -46,8 +46,10 @@ impl AssetLoader {
     pub fn reimport_job(&mut self, job: ImportJob) -> Result<Vec<PathBuf>, AssetError> {
         match job {
             ImportJob::Gltf { path } => self.run_importer(GltfImporter::new(path)),
-            ImportJob::Image { source, color_space } => self.run_importer(ImageFileImporter::new(source, color_space)),
-            ImportJob::ImageArray { name, sources, color_space } => self.run_importer(ImageArrayImporter::new(name, sources, color_space)),
+            ImportJob::Image { source, color_space, mipmap_policy } =>
+                self.run_importer(ImageFileImporter::with_mipmap_policy(source, color_space, mipmap_policy)),
+            ImportJob::ImageArray { name, sources, color_space, mipmap_policy } =>
+                self.run_importer(ImageArrayImporter::with_mipmap_policy(name, sources, color_space, mipmap_policy)),
         }
     }
 

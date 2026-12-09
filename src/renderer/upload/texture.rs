@@ -59,7 +59,23 @@ pub fn create_texture(
 
     let mip_level_count = match &asset.texels {
         TexelData::Plain(_) => 1,
-        TexelData::Mipmapped(miplevels) => miplevels.len() as u32,
+        TexelData::Mipmapped(miplevels) => {
+            if miplevels.is_empty() {
+                return Err(UploadError::EmptyMipChain { name: name.to_string() });
+            }
+
+            // `create_texture` below would reject an over-long chain with a wgpu
+            // validation panic, so fail with a recoverable error first.
+            let maximum = asset.dimension.max_mip_levels();
+            if miplevels.len() as u32 > maximum {
+                return Err(UploadError::MipChainTooLong {
+                    name: name.to_string(),
+                    level: maximum,
+                });
+            }
+
+            miplevels.len() as u32
+        }
     };
 
     let texture = device.create_texture(&wgpu::TextureDescriptor {

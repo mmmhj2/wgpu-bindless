@@ -3,11 +3,19 @@ use std::{num::NonZero, path::{Path, PathBuf}};
 use crate::asset::{
     asset_types::{
         Asset, AssetMetadata,
-        texture_asset::{TexelData, TextureAsset, TextureDimension, TextureFormat},
+        texture_asset::{TextureAsset, TextureDimension, TextureFormat},
     },
     error::ImportError,
     importer::{AssetImporter, ColorSpace},
 };
+
+use super::mipmap;
+
+/// Generation policy of mipmaps on import.
+///
+/// Defined in [`super::mipmap`], which also owns the CPU generation; re-exported
+/// here because image files are the importer that applies it.
+pub use super::mipmap::ImageMipmapGenerationPolicy;
 
 /// Errors produced while importing one or more image files.
 #[derive(Debug, thiserror::Error)]
@@ -43,6 +51,9 @@ pub enum ImageImportError {
 
     #[error("all slices of an image array must share width, height and texel format")]
     SliceMismatch,
+
+    #[error(transparent)]
+    Mipmap(#[from] mipmap::MipmapError),
 }
 
 /// An image decoded into 4-channel texel data.
@@ -50,9 +61,8 @@ pub enum ImageImportError {
 /// RGB images are expanded to RGBA by the underlying decoder, so the texel
 /// format is always one of the 4-channel formats.
 /// 
-/// **TODO:** Currently we are only supporting RGBA formats without mipmaps.
-/// Maybe we should support more formats and mipmaps in the future.
-/// See [`TexelData`] and [`TextureAsset`] for more info.
+/// Decoding yields a single level, and the mipmap policy decides whether a
+/// chain is generated from it (see [`ImageMipmapGenerationPolicy`]).
 struct DecodedImage {
     format: TextureFormat,
     width: NonZero<u32>,
@@ -125,17 +135,29 @@ fn insert_texture_asset(
 pub struct ImageFileImporter {
     source: Box<Path>,
     color_space: ColorSpace,
+    mipmap_policy: ImageMipmapGenerationPolicy,
 }
 
 impl ImageFileImporter {
+    /// Import with the default mipmap policy ([`ImageMipmapGenerationPolicy::GenerateIfMissing`]).
     pub fn new(source: impl AsRef<Path>, color_space: ColorSpace) -> Self {
-        Self { source: source.as_ref().into(), color_space }
+        Self::with_mipmap_policy(source, color_space, ImageMipmapGenerationPolicy::default())
+    }
+
+    /// Import with an explicit mipmap policy.
+    pub fn with_mipmap_policy(
+        source: impl AsRef<Path>,
+        color_space: ColorSpace,
+        mipmap_policy: ImageMipmapGenerationPolicy,
+    ) -> Self {
+        Self { source: source.as_ref().into(), color_space, mipmap_policy }
     }
 }
 
 impl AssetImporter for ImageFileImporter {
     const IMPORTER_ID: &'static str = "image_file";
-    const IMPORTER_VERSION: u32 = 2;
+    /// 3: generates the mip chain selected by the mipmap policy.
+    const IMPORTER_VERSION: u32 = 3;
 
     fn import(self, context: &mut super::ImporterContext) -> Result<(), ImportError> {
         context.record_source(&self.source);
@@ -143,15 +165,19 @@ impl AssetImporter for ImageFileImporter {
         let asset_name = asset_name_from_path(&self.source)?;
         let asset_file_path = self.source.with_added_extension("asset").into_boxed_path();
 
+        let format = image.format;
+        let dimension = TextureDimension::d2(image.width, image.height);
+        let texels = mipmap::apply_policy(self.mipmap_policy, format, dimension, image.texels)?;
+
         insert_texture_asset(
             context,
             asset_name,
             asset_file_path,
             TextureAsset {
-                format: image.format,
-                dimension: TextureDimension::d2(image.width, image.height),
+                format,
+                dimension,
                 sampler: Default::default(),
-                texels: TexelData::Plain(image.texels),
+                texels,
             },
         );
 
@@ -168,21 +194,39 @@ pub struct ImageArrayImporter {
     name: Option<String>,
     sources: Vec<Box<Path>>,
     color_space: ColorSpace,
+    mipmap_policy: ImageMipmapGenerationPolicy,
 }
 
 impl ImageArrayImporter {
+    /// Import with the default mipmap policy ([`ImageMipmapGenerationPolicy::GenerateIfMissing`]).
     pub fn new<P: AsRef<Path>>(
         name: Option<String>,
         sources: impl IntoIterator<Item = P>,
         color_space: ColorSpace,
     ) -> Self {
-        Self { name, sources: sources.into_iter().map(|source| source.as_ref().into()).collect(), color_space }
+        Self::with_mipmap_policy(name, sources, color_space, ImageMipmapGenerationPolicy::default())
+    }
+
+    /// Import with an explicit mipmap policy.
+    pub fn with_mipmap_policy<P: AsRef<Path>>(
+        name: Option<String>,
+        sources: impl IntoIterator<Item = P>,
+        color_space: ColorSpace,
+        mipmap_policy: ImageMipmapGenerationPolicy,
+    ) -> Self {
+        Self {
+            name,
+            sources: sources.into_iter().map(|source| source.as_ref().into()).collect(),
+            color_space,
+            mipmap_policy,
+        }
     }
 }
 
 impl AssetImporter for ImageArrayImporter {
     const IMPORTER_ID: &'static str = "image_array";
-    const IMPORTER_VERSION: u32 = 2;
+    /// 3: generates the mip chain selected by the mipmap policy.
+    const IMPORTER_VERSION: u32 = 3;
 
     fn import(self, context: &mut super::ImporterContext) -> Result<(), ImportError> {
         if self.sources.is_empty() {
@@ -219,15 +263,18 @@ impl AssetImporter for ImageArrayImporter {
         };
         let asset_file_path = self.sources[0].with_file_name(&asset_name).with_added_extension("asset").into_boxed_path();
 
+        let dimension = TextureDimension::d2_array(width, height, slice_count);
+        let texels = mipmap::apply_policy(self.mipmap_policy, format, dimension, texels.into_boxed_slice())?;
+
         insert_texture_asset(
             context,
             asset_name,
             asset_file_path,
             TextureAsset {
                 format,
-                dimension: TextureDimension::d2_array(width, height, slice_count),
+                dimension,
                 sampler: Default::default(),
-                texels: TexelData::Plain(texels.into_boxed_slice()),
+                texels,
             },
         );
 

@@ -103,6 +103,43 @@ impl TextureDimension {
             Self::D3 { depth, .. } => Some(*depth),
         }
     }
+
+    /// Number of levels of a full mip chain for this dimension.
+    /// 
+    /// # Example
+    /// 
+    /// ```
+    /// use rust_renderer::asset::asset_types::texture_asset::*;
+    /// fn nz(value: u32) -> std::num::NonZero<u32> { std::num::NonZero::new(value).unwrap() }
+    /// 
+    /// assert_eq!(TextureDimension::d1(nz(8)).max_mip_levels(), 4, "8 -> 4 -> 2 -> 1");
+    /// assert_eq!(TextureDimension::d2(nz(4), nz(1)).max_mip_levels(), 3, "4x1 -> 2x1 -> 1x1");
+    /// assert_eq!(TextureDimension::d2(nz(5), nz(3)).max_mip_levels(), 3, "the longest axis decides");
+    /// assert_eq!(TextureDimension::d2(nz(1), nz(1)).max_mip_levels(), 1, "1x1 has a single level");
+    /// assert_eq!(
+    ///     TextureDimension::d2_array(nz(4), nz(4), nz(6)).max_mip_levels(),
+    ///     3,
+    ///     "array layers do not add levels"
+    /// );
+    /// assert_eq!(TextureDimension::d3(nz(4), nz(4), nz(4)).max_mip_levels(), 3);
+    /// assert_eq!(TextureDimension::d3(nz(1), nz(1), nz(8)).max_mip_levels(), 4);
+    /// ```
+    /// 
+    pub const fn max_mip_levels(&self) -> u32 {
+        let max_extent = match self {
+            Self::D1 { width } => width.get(),
+            Self::D2 { width, height, .. } => {
+                if width.get() > height.get() { width.get() } else { height.get() }
+            }
+            Self::D3 { width, height, depth } => {
+                let max = if width.get() > height.get() { width.get() } else { height.get() };
+                if max > depth.get() { max } else { depth.get() }
+            }
+        };
+
+        // Quicker `floor(log2(max_extent)) + 1`
+        u32::BITS - max_extent.leading_zeros()
+    }
 }
 
 /// serde_bytes does not support array of arrays of u8, this struct works around it.
@@ -113,6 +150,11 @@ pub struct MipmapLayerData {
 }
 
 impl MipmapLayerData {
+    /// Wrap the raw texel bytes of one mip level.
+    pub fn new(texels: impl Into<Box<[u8]>>) -> Self {
+        Self { texels: texels.into() }
+    }
+
     /// Raw texel bytes of this mip level.
     ///
     /// The renderer needs this to upload the payload; the field stays private so

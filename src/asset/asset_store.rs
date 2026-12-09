@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::asset::{
     error::AssetIoError, importer::{
-        AssetImporter, ColorSpace, gltf_importer::GltfImporter, image_file_importer::{ImageArrayImporter, ImageFileImporter},
+        AssetImporter, ColorSpace, gltf_importer::GltfImporter,
+        image_file_importer::{ImageArrayImporter, ImageFileImporter},
+        mipmap::ImageMipmapGenerationPolicy,
     },
 };
 
@@ -17,11 +19,20 @@ use crate::asset::{
 /// The separate structs are necessary, as [`ImportJob`] is the
 /// serialization object that round-trips through the flexbuffers manifest,
 /// while importers are stateful objects and cannot be serialized.
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum ImportJob {
     Gltf { path: PathBuf },
-    Image { source: PathBuf, color_space: ColorSpace },
-    ImageArray { name: Option<String>, sources: Vec<PathBuf>, color_space: ColorSpace },
+    Image {
+        source: PathBuf,
+        color_space: ColorSpace,
+        mipmap_policy: ImageMipmapGenerationPolicy,
+    },
+    ImageArray {
+        name: Option<String>,
+        sources: Vec<PathBuf>,
+        color_space: ColorSpace,
+        mipmap_policy: ImageMipmapGenerationPolicy,
+    },
 }
 
 impl ImportJob {
@@ -29,16 +40,49 @@ impl ImportJob {
         ImportJob::Gltf { path: path.into() }
     }
 
+    /// Import an image with the default mipmap policy
+    /// ([`ImageMipmapGenerationPolicy::GenerateIfMissing`]).
     pub fn image(source: impl Into<PathBuf>, color_space: ColorSpace) -> Self {
-        ImportJob::Image { source: source.into(), color_space }
+        Self::image_with_mipmap_policy(source, color_space, ImageMipmapGenerationPolicy::default())
     }
 
+    /// Import an image with an explicit mipmap policy.
+    pub fn image_with_mipmap_policy(
+        source: impl Into<PathBuf>,
+        color_space: ColorSpace,
+        mipmap_policy: ImageMipmapGenerationPolicy,
+    ) -> Self {
+        ImportJob::Image { source: source.into(), color_space, mipmap_policy }
+    }
+
+    /// Import an image array with the default mipmap policy
+    /// ([`ImageMipmapGenerationPolicy::GenerateIfMissing`]).
     pub fn image_array<P: Into<PathBuf>>(
         name: Option<String>,
         sources: impl IntoIterator<Item = P>,
         color_space: ColorSpace,
     ) -> Self {
-        ImportJob::ImageArray { name, sources: sources.into_iter().map(Into::into).collect(), color_space }
+        Self::image_array_with_mipmap_policy(
+            name,
+            sources,
+            color_space,
+            ImageMipmapGenerationPolicy::default(),
+        )
+    }
+
+    /// Import an image array with an explicit mipmap policy.
+    pub fn image_array_with_mipmap_policy<P: Into<PathBuf>>(
+        name: Option<String>,
+        sources: impl IntoIterator<Item = P>,
+        color_space: ColorSpace,
+        mipmap_policy: ImageMipmapGenerationPolicy,
+    ) -> Self {
+        ImportJob::ImageArray {
+            name,
+            sources: sources.into_iter().map(Into::into).collect(),
+            color_space,
+            mipmap_policy,
+        }
     }
 
     /// Stable identifier of the importer kind this job dispatches to.

@@ -67,6 +67,9 @@ pub enum UploadError {
     #[error("texture '{name}' declares more mip levels than its size allows (mip {level})")]
     MipChainTooLong { name: String, level: u32 },
 
+    #[error("texture '{name}' declares an empty mip chain")]
+    EmptyMipChain { name: String },
+
     #[error("texture '{name}' has dimension {dimension:?}, which has no bindless sampled-texture view")]
     UnsupportedTextureDimension {
         name: String,
