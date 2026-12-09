@@ -128,10 +128,7 @@ pub(super) fn build_mrao_texture_asset(
 
     Ok(TextureAsset {
         format: data.format,
-        dimension: TextureDimension::D2,
-        width: data.width,
-        height: Some(data.height),
-        depth_or_array_slice: None,
+        dimension: TextureDimension::d2(data.width, data.height),
         sampler,
         texels: TexelData::Plain(data.texels),
     })

@@ -343,8 +343,8 @@ impl AnimationCatalog {
                             joints = Some(JointTrackEntry {
                                 index,
                                 skin: skin.as_str().into(),
-                                width: texture.width.get(),
-                                height: texture.height.map(|height| height.get()),
+                                width: texture.dimension.width().get(),
+                                height: texture.dimension.height().map(|height| height.get()),
                             });
                         }
                     },
@@ -353,8 +353,8 @@ impl AnimationCatalog {
                             index,
                             mesh: mesh.as_str().into(),
                             target: target.as_str().into(),
-                            width: texture.width.get(),
-                            height: texture.height.map(|height| height.get()),
+                            width: texture.dimension.width().get(),
+                            height: texture.dimension.height().map(|height| height.get()),
                         });
                     },
                 }

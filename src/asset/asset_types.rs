@@ -133,7 +133,8 @@ asset_types! {
     // 3: remove the `VertexBufferPosition` wrapper struct.
     StaticMesh(StaticMeshAsset) : 3,
     // 2: added `TextureFormat::Rgba16Float`.
-    Texture(TextureAsset) : 2,
+    // 3: dimensions moved into `TextureDimension`.
+    Texture(TextureAsset) : 3,
     // 2: node arena plus explicit roots.
     Scene(SceneAsset) : 2,
     // 2: Added morph target.

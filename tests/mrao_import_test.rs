@@ -21,8 +21,8 @@ mod test {
         let texture = loader.get::<TextureAsset>(name)
             .unwrap_or_else(|error| panic!("asset '{name}' not found: {error}"));
         assert_eq!(texture.format, TextureFormat::Rgba8Unorm);
-        assert_eq!(texture.width.get(), 2);
-        assert_eq!(texture.height.map(|height| height.get()), Some(2));
+        assert_eq!(texture.dimension.width().get(), 2);
+        assert_eq!(texture.dimension.height().map(|height| height.get()), Some(2));
         match &texture.texels {
             TexelData::Plain(texels) => texels.to_vec(),
             TexelData::Mipmapped(_) => panic!("MRAO assets use plain texel data"),

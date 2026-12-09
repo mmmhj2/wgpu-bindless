@@ -26,10 +26,10 @@ pub fn joint_matrix_texture(columns: &[[f32; 4]]) -> TextureAsset {
 
     TextureAsset {
         format: TextureFormat::Rgba16Float,
-        dimension: TextureDimension::D2,
-        width: NonZero::new(joint_count as u32 * 4).unwrap(),
-        height: Some(NonZero::new(1).unwrap()),
-        depth_or_array_slice: None,
+        dimension: TextureDimension::d2(
+            NonZero::new(joint_count as u32 * 4).unwrap(),
+            NonZero::new(1).unwrap(),
+        ),
         sampler: Sampler::default(),
         texels: TexelData::Plain(texels.into_boxed_slice()),
     }

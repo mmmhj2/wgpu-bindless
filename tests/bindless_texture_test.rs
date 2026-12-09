@@ -26,8 +26,12 @@ mod test {
         },
     };
 
-    fn texture_asset(dimension: TextureDimension, layers: u32, texel: [u8; 4]) -> TextureAsset {
-        let one = NonZero::new(1u32).unwrap();
+    fn nz(value: u32) -> NonZero<u32> {
+        NonZero::new(value).expect("test dimensions must be non-zero")
+    }
+
+    fn texture_asset(dimension: TextureDimension, texel: [u8; 4]) -> TextureAsset {
+        let layers = dimension.depth_or_array_layers().map_or(1, NonZero::get);
         let mut texels = Vec::with_capacity((4 * layers) as usize);
         for _ in 0..layers {
             texels.extend_from_slice(&texel);
@@ -36,9 +40,6 @@ mod test {
         TextureAsset {
             format: TextureFormat::Rgba8Unorm,
             dimension,
-            width: one,
-            height: Some(one),
-            depth_or_array_slice: (layers > 1).then(|| NonZero::new(layers).unwrap()),
             sampler: Default::default(),
             texels: TexelData::Plain(texels.into_boxed_slice()),
         }
@@ -60,21 +61,27 @@ mod test {
         let (d2, d2_array, d3, cube) = {
             let mut upload = UploadContext::new(device, queue, &mut bindless);
             let d2 = upload
-                .upload_texture("test 2d", &texture_asset(TextureDimension::D2, 1, [1, 2, 3, 255]))
+                .upload_texture("test 2d", &texture_asset(TextureDimension::d2(nz(1), nz(1)), [1, 2, 3, 255]))
                 .expect("2D texture should upload");
             let d2_array = upload
                 .upload_texture(
                     "test 2d array",
-                    &texture_asset(TextureDimension::D2Array, 2, [4, 5, 6, 255]),
+                    &texture_asset(
+                        TextureDimension::d2_array(nz(1), nz(1), nz(2)),
+                        [4, 5, 6, 255],
+                    ),
                 )
                 .expect("2D array texture should upload");
             let d3 = upload
-                .upload_texture("test 3d", &texture_asset(TextureDimension::D3, 1, [7, 8, 9, 255]))
+                .upload_texture(
+                    "test 3d",
+                    &texture_asset(TextureDimension::d3(nz(1), nz(1), nz(1)), [7, 8, 9, 255]),
+                )
                 .expect("3D texture should upload");
             let cube = upload
                 .upload_texture_with_view(
                     "test cube",
-                    &texture_asset(TextureDimension::D2, 6, [10, 11, 12, 255]),
+                    &texture_asset(TextureDimension::d2_array(nz(1), nz(1), nz(6)), [10, 11, 12, 255]),
                     SampledTextureType::Cube,
                 )
                 .expect("cube texture should upload");
@@ -105,11 +112,11 @@ mod test {
         let (hole, tail) = {
             let mut upload = UploadContext::new(device, queue, &mut bindless);
             let hole = upload
-                .upload_texture("hole", &texture_asset(TextureDimension::D2, 1, [0, 0, 0, 255]))
+                .upload_texture("hole", &texture_asset(TextureDimension::d2(nz(1), nz(1)), [0, 0, 0, 255]))
                 .expect("first hole test texture should upload")
                 .handle;
             let tail = upload
-                .upload_texture("tail", &texture_asset(TextureDimension::D2, 1, [0, 0, 0, 255]))
+                .upload_texture("tail", &texture_asset(TextureDimension::d2(nz(1), nz(1)), [0, 0, 0, 255]))
                 .expect("second hole test texture should upload")
                 .handle;
             (hole, tail)
@@ -126,7 +133,10 @@ mod test {
         // D1 has no bindless binding array.
         let mut upload = UploadContext::new(device, queue, &mut bindless);
         assert!(matches!(
-            upload.upload_texture("test 1d", &texture_asset(TextureDimension::D1, 1, [0, 0, 0, 255])),
+            upload.upload_texture(
+                "test 1d",
+                &texture_asset(TextureDimension::d1(nz(1)), [0, 0, 0, 255])
+            ),
             Err(UploadError::UnsupportedTextureDimension { .. })
         ));
 
@@ -134,7 +144,7 @@ mod test {
         assert!(matches!(
             upload.upload_texture_with_view(
                 "bad cube",
-                &texture_asset(TextureDimension::D2, 2, [0, 0, 0, 255]),
+                &texture_asset(TextureDimension::d2_array(nz(1), nz(1), nz(2)), [0, 0, 0, 255]),
                 SampledTextureType::Cube,
             ),
             Err(UploadError::IncompatibleTextureView { .. })
@@ -157,7 +167,8 @@ mod test {
 
         let cube_color = [64u8, 128, 192, 255];
         let cube_handle = {
-            let cube_asset = texture_asset(TextureDimension::D2, 6, cube_color);
+            let cube_asset =
+                texture_asset(TextureDimension::d2_array(nz(1), nz(1), nz(6)), cube_color);
             let mut upload = UploadContext::new(device, queue, &mut bindless);
             upload
                 .upload_texture_with_view("skybox cube", &cube_asset, SampledTextureType::Cube)

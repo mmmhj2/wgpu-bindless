@@ -75,10 +75,10 @@ mod test {
 
         TextureAsset {
             format: TextureFormat::Rgba16Float,
-            dimension: TextureDimension::D2,
-            width: NonZero::new(width).expect("weight texture is at least one texel wide"),
-            height: Some(NonZero::new(rows.len() as u32).expect("weight texture has at least one row")),
-            depth_or_array_slice: None,
+            dimension: TextureDimension::d2(
+                NonZero::new(width).expect("weight texture is at least one texel wide"),
+                NonZero::new(rows.len() as u32).expect("weight texture has at least one row"),
+            ),
             sampler: Sampler::default(),
             texels: TexelData::Plain(texels.into_boxed_slice()),
         }
@@ -608,7 +608,7 @@ mod test {
         let weights = weight_texture(&[row], 8);
         let (gpu_target, handle) = upload_target(&gpu, &mut bindless, &asset, &weights);
 
-        assert_eq!(weights.width.get(), 2, "eight targets span two texels");
+        assert_eq!(weights.dimension.width().get(), 2, "eight targets span two texels");
 
         let (positions, _) = run_morph(
             &gpu,

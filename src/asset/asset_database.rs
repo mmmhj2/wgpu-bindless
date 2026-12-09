@@ -127,6 +127,8 @@ impl<T: ConcreteAssetType> std::fmt::Debug for AssetRef<T> {
 
 #[cfg(test)]
 mod test {
+    use std::num::NonZero;
+
     use super::*;
     use crate::asset::{
         asset_types::{
@@ -137,7 +139,12 @@ mod test {
     };
 
     fn texture() -> TextureAsset {
-        TextureAsset::from_single_color_texel([255u8; 4], TextureFormat::Rgba8Unorm, TextureDimension::D2)
+        let one = NonZero::new(1).unwrap();
+        TextureAsset::from_single_color_texel(
+            [255u8; 4],
+            TextureFormat::Rgba8Unorm,
+            TextureDimension::d2(one, one),
+        )
     }
 
     fn empty_scene() -> SceneAsset {
@@ -163,7 +170,7 @@ mod test {
     fn get_returns_typed_payload() {
         let database = database();
         let texture = database.get::<TextureAsset>("tex_a").expect("texture should resolve");
-        assert_eq!(texture.width.get(), 1);
+        assert_eq!(texture.dimension.width().get(), 1);
         assert_eq!(texture.name(), "tex_a");
         assert_eq!(texture.kind(), AssetKind::Texture);
     }
@@ -210,7 +217,7 @@ mod test {
 
         // The handle must be movable to a non-scoped thread.
         let handle = database().get::<TextureAsset>("tex_b").expect("texture should resolve");
-        let width = std::thread::spawn(move || handle.width.get())
+        let width = std::thread::spawn(move || handle.dimension.width().get())
             .join()
             .expect("worker thread should not panic");
         assert_eq!(width, 1);
@@ -225,7 +232,7 @@ mod test {
                 scope.spawn(|| {
                     for _ in 0..64 {
                         for texture in database.iter::<TextureAsset>() {
-                            assert_eq!(texture.width.get(), 1);
+                            assert_eq!(texture.dimension.width().get(), 1);
                         }
                         assert!(database.get::<TextureAsset>("tex_a").is_ok());
                         assert!(database.get::<SceneAsset>("tex_a").is_err());

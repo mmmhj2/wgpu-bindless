@@ -16,7 +16,7 @@ use cgmath::{InnerSpace, Matrix4, Quaternion, SquareMatrix, Vector3};
 
 use crate::asset::asset_types::{
     animation_asset::{BakedTrack, baked_texture_height, joint_texture_width, weight_texture_width},
-    texture_asset::{Sampler, TexelData, TextureAsset, TextureDimension::D2, TextureFormat},
+    texture_asset::{Sampler, TexelData, TextureAsset, TextureDimension, TextureFormat},
 };
 
 use super::common::GltfImportError;
@@ -430,16 +430,14 @@ pub(super) fn bake_joint_track(
         }
     }
 
+    let width = NonZero::new(joint_texture_width(joint_count))
+        .ok_or(GltfImportError::MissingSkinningAttributes)?;
+    let height = NonZero::new(baked_texture_height(frame_count))
+        .ok_or(GltfImportError::MissingSkinningAttributes)?;
+
     let texture = TextureAsset {
         format: TextureFormat::Rgba16Float,
-        dimension: D2,
-        width: NonZero::new(joint_texture_width(joint_count))
-            .ok_or(GltfImportError::MissingSkinningAttributes)?,
-        height: Some(
-            NonZero::new(baked_texture_height(frame_count))
-                .ok_or(GltfImportError::MissingSkinningAttributes)?,
-        ),
-        depth_or_array_slice: None,
+        dimension: TextureDimension::d2(width, height),
         sampler: Sampler::default(),
         texels: TexelData::Plain(texels.into_boxed_slice()),
     };
@@ -551,15 +549,13 @@ pub(super) fn bake_weight_track(
     let weights = sample_weights(&times, &keyframes, target_count, 0.0, step);
     write_weight_row(&mut texels, &weights, width);
 
+    let width = NonZero::new(width).ok_or(GltfImportError::ZeroDimension)?;
+    let height = NonZero::new(baked_texture_height(frame_count))
+        .ok_or(GltfImportError::ZeroDimension)?;
+
     let texture = TextureAsset {
         format: TextureFormat::Rgba16Float,
-        dimension: D2,
-        width: NonZero::new(width).ok_or(GltfImportError::ZeroDimension)?,
-        height: Some(
-            NonZero::new(baked_texture_height(frame_count))
-                .ok_or(GltfImportError::ZeroDimension)?,
-        ),
-        depth_or_array_slice: None,
+        dimension: TextureDimension::d2(width, height),
         sampler: Sampler::default(),
         texels: TexelData::Plain(texels.into_boxed_slice()),
     };

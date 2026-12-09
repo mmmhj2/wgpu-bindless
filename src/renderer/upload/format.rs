@@ -56,10 +56,9 @@ impl From<FilterMode> for wgpu::MipmapFilterMode {
 impl From<TextureDimension> for wgpu::TextureDimension {
     fn from(value: TextureDimension) -> Self {
         match value {
-            TextureDimension::D1 => wgpu::TextureDimension::D1,
-            TextureDimension::D2 => wgpu::TextureDimension::D2,
-            TextureDimension::D2Array => wgpu::TextureDimension::D2,
-            TextureDimension::D3 => wgpu::TextureDimension::D3,
+            TextureDimension::D1 { .. } => wgpu::TextureDimension::D1,
+            TextureDimension::D2 { .. } => wgpu::TextureDimension::D2,
+            TextureDimension::D3 { .. } => wgpu::TextureDimension::D3,
         }
     }
 }

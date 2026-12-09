@@ -6,7 +6,7 @@
 use std::num::NonZeroU32;
 
 use crate::asset::asset_types::texture_asset::{
-    AddressMode, FilterMode, Sampler, TexelData, TextureAsset, TextureDimension::D2, TextureFormat,
+    AddressMode, FilterMode, Sampler, TexelData, TextureAsset, TextureDimension, TextureFormat,
 };
 
 use crate::asset::importer::ColorSpace;
@@ -158,15 +158,15 @@ pub(super) fn build_texture(
     let color_space = resolve_color_space(color_space, image.format);
     let is_srgb = color_space.is_srgb();
 
+    let width = NonZeroU32::new(image.width).ok_or(GltfImportError::ZeroDimension)?;
+    let height = NonZeroU32::new(image.height).ok_or(GltfImportError::ZeroDimension)?;
+
     let (converted_format, texels) = match image.format {
         gltf::image::Format::R8G8B8 => {
             log::info!("Reconditioning RGB8 texture");
             (
                 if is_srgb {TextureFormat::Rgba8Srgb} else {TextureFormat::Rgba8Unorm},
-                &recondition_rgb8_texture(
-                    image.width.try_into().unwrap(),
-                    image.height.try_into().unwrap(),
-                    &image.pixels)
+                &recondition_rgb8_texture(width, height, &image.pixels)
             )
         },
         _ => (
@@ -177,10 +177,7 @@ pub(super) fn build_texture(
 
     Ok(TextureAsset {
         format: converted_format,
-        dimension: D2,
-        width: image.width.try_into().map_err(|_| GltfImportError::ZeroDimension)?,
-        height: Some(image.height.try_into().map_err(|_| GltfImportError::ZeroDimension)?),
-        depth_or_array_slice: None,
+        dimension: TextureDimension::d2(width, height),
         sampler: sampler_from_gltf(&texture.sampler()),
         // One gltf image can correspond to multiple textures with different sampler.
         // So we must clone its data for safety.

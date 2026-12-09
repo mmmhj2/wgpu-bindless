@@ -149,10 +149,7 @@ impl AssetImporter for ImageFileImporter {
             asset_file_path,
             TextureAsset {
                 format: image.format,
-                dimension: TextureDimension::D2,
-                width: image.width,
-                height: Some(image.height),
-                depth_or_array_slice: None,
+                dimension: TextureDimension::d2(image.width, image.height),
                 sampler: Default::default(),
                 texels: TexelData::Plain(image.texels),
             },
@@ -228,10 +225,7 @@ impl AssetImporter for ImageArrayImporter {
             asset_file_path,
             TextureAsset {
                 format,
-                dimension: TextureDimension::D2,
-                width,
-                height: Some(height),
-                depth_or_array_slice: Some(slice_count),
+                dimension: TextureDimension::d2_array(width, height, slice_count),
                 sampler: Default::default(),
                 texels: TexelData::Plain(texels.into_boxed_slice()),
             },

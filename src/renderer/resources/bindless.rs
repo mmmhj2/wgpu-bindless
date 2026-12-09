@@ -61,36 +61,29 @@ impl SampledTextureType {
 
     /// Infer the natural bindless view type of an asset.
     ///
-    /// Returns `None` for `D1`, which has no bindless binding array.
+    /// `D2 { array: Some(..) }` is a 2D array, `D2 { array: None }` is a plain
+    /// 2D texture. Returns `None` for `D1`, which has no bindless binding array.
     pub fn for_asset(asset: &TextureAsset) -> Option<Self> {
         match asset.dimension {
-            TextureDimension::D1 => None,
-            TextureDimension::D3 => Some(Self::D3),
-            TextureDimension::D2Array => Some(Self::D2Array),
-            TextureDimension::D2 => Some(
-                if asset.depth_or_array_slice.is_some_and(|layers| layers.get() > 1) {
-                    Self::D2Array
-                } else {
-                    Self::D2
-                },
-            ),
+            TextureDimension::D1 { .. } => None,
+            TextureDimension::D2 { array: Some(_), .. } => Some(Self::D2Array),
+            TextureDimension::D2 { array: None, .. } => Some(Self::D2),
+            TextureDimension::D3 { .. } => Some(Self::D3),
         }
     }
 
     /// Whether `asset` can be viewed as this dimension.
     pub fn is_compatible_with(self, asset: &TextureAsset) -> bool {
-        let layers = asset.depth_or_array_slice.map_or(1, |layers| layers.get());
-        match self {
-            Self::D2 => matches!(asset.dimension, TextureDimension::D2) && layers == 1,
-            Self::D2Array => {
-                matches!(asset.dimension, TextureDimension::D2 | TextureDimension::D2Array)
+        match (self, asset.dimension) {
+            (Self::D2, TextureDimension::D2 { array, .. }) => {
+                array.map_or(1, NonZero::get) == 1
             },
-            Self::D3 => matches!(asset.dimension, TextureDimension::D3),
-            Self::Cube => {
-                matches!(asset.dimension, TextureDimension::D2 | TextureDimension::D2Array)
-                    && layers == 6
-                    && asset.height.is_some_and(|height| height.get() == asset.width.get())
+            (Self::D2Array, TextureDimension::D2 { .. }) => true,
+            (Self::D3, TextureDimension::D3 { .. }) => true,
+            (Self::Cube, TextureDimension::D2 { width, height, array }) => {
+                array.is_some_and(|layers| layers.get() == 6) && width == height
             },
+            _ => false,
         }
     }
 }
@@ -272,6 +265,8 @@ impl BindlessResources {
             cached_bind_group: RefCell::new(None),
         };
 
+        let one = NonZero::new(1u32).unwrap();
+
         let white_texture = Self::add_placeholder(
             &mut ret,
             device,
@@ -280,7 +275,7 @@ impl BindlessResources {
             &TextureAsset::from_single_color_texel(
                 vec![255u8, 255, 255, 255],
                 TextureFormat::Rgba8Unorm,
-                TextureDimension::D2,
+                TextureDimension::d2(one, one),
             ),
             SampledTextureType::D2,
         );
@@ -295,7 +290,7 @@ impl BindlessResources {
                 // Texels are interpreted as signed 8-bit integers.
                 vec![128u8, 128, 255, 0],
                 TextureFormat::Rgba8Unorm,
-                TextureDimension::D2,
+                TextureDimension::d2(one, one),
             ),
             SampledTextureType::D2,
         );
@@ -309,7 +304,7 @@ impl BindlessResources {
             &TextureAsset::from_single_color_texel(
                 vec![0u8, 0, 0, 255],
                 TextureFormat::Rgba8Unorm,
-                TextureDimension::D2,
+                TextureDimension::d2(one, one),
             ),
             SampledTextureType::D2,
         );
@@ -323,7 +318,7 @@ impl BindlessResources {
             &TextureAsset::from_single_color_texel(
                 vec![0u8, 0, 0, 255],
                 TextureFormat::Rgba8Unorm,
-                TextureDimension::D2Array,
+                TextureDimension::d2_array(one, one, one),
             ),
             SampledTextureType::D2Array,
         );
@@ -337,7 +332,7 @@ impl BindlessResources {
             &TextureAsset::from_single_color_texel(
                 vec![0u8, 0, 0, 255],
                 TextureFormat::Rgba8Unorm,
-                TextureDimension::D3,
+                TextureDimension::d3(one, one, one),
             ),
             SampledTextureType::D3,
         );
@@ -346,13 +341,9 @@ impl BindlessResources {
         // A cube view needs width == height and exactly six layers. The
         // importer stores skybox slices as a 2D array, so this mirrors that
         // layout instead of inventing a cube-specific asset representation.
-        let one = NonZero::new(1u32).unwrap();
         let cube_placeholder = TextureAsset {
             format: TextureFormat::Rgba8Unorm,
-            dimension: TextureDimension::D2,
-            width: one,
-            height: Some(one),
-            depth_or_array_slice: Some(NonZero::new(6u32).unwrap()),
+            dimension: TextureDimension::d2_array(one, one, NonZero::new(6u32).unwrap()),
             sampler: Default::default(),
             texels: TexelData::Plain(vec![255u8; 4 * 6].into_boxed_slice()),
         };

@@ -52,9 +52,9 @@ pub fn create_texture(
     let format: wgpu::TextureFormat = asset.format.into();
     let dimension: wgpu::TextureDimension = asset.dimension.into();
     let size = wgpu::Extent3d {
-        width: asset.width.get(),
-        height: asset.height.map_or(1, NonZero::get),
-        depth_or_array_layers: asset.depth_or_array_slice.map_or(1, NonZero::get),
+        width: asset.dimension.width().get(),
+        height: asset.dimension.height().map_or(1, NonZero::get),
+        depth_or_array_layers: asset.dimension.depth_or_array_layers().map_or(1, NonZero::get),
     };
 
     let mip_level_count = match &asset.texels {

@@ -186,15 +186,15 @@ mod test {
             // Four texels per joint, one row per baked frame plus the appended
             // wrap row that repeats frame 0, `Rgba16Float`.
             assert_eq!(texture.format, TextureFormat::Rgba16Float);
-            assert_eq!(texture.width.get(), JOINT_COUNT as u32 * 4);
+            assert_eq!(texture.dimension.width().get(), JOINT_COUNT as u32 * 4);
             let rows = animation.frames + 1;
-            assert_eq!(texture.height.unwrap().get(), rows);
+            assert_eq!(texture.dimension.height().unwrap().get(), rows);
 
             let texels = match &texture.texels {
                 rust_renderer::asset::asset_types::texture_asset::TexelData::Plain(texels) => texels,
                 _ => panic!("baked animation must be a plain texture"),
             };
-            let frame_bytes = texture.width.get() as usize * 8;
+            let frame_bytes = texture.dimension.width().get() as usize * 8;
             assert_eq!(texels.len(), frame_bytes * rows as usize);
 
             // The bake must actually vary over time. Looping animations repeat
@@ -266,7 +266,7 @@ mod test {
             rust_renderer::asset::asset_types::texture_asset::TexelData::Plain(texels) => texels,
             _ => panic!("baked animation must be a plain texture"),
         };
-        let width = texture.width.get() as usize;
+        let width = texture.dimension.width().get() as usize;
 
         // Skin the rest pose with frame 0 and compare the two bounding boxes.
         // A transposed matrix, a wrong texture layout or a wrong space would

@@ -105,9 +105,12 @@ mod test {
                 .next()
                 .expect("some texture should be imported");
             assert_eq!(texture.format, TextureFormat::Rgba8Srgb, "sRGB JPEGs import as RGBA8 sRGB");
-            assert!(matches!(texture.dimension, TextureDimension::D2));
-            assert_eq!(texture.depth_or_array_slice, None, "a single image is not an array slice");
-            let (width, height) = (texture.width.get(), texture.height.expect("a 2D texture needs a height").get());
+            assert!(matches!(texture.dimension, TextureDimension::D2 { array: None, .. }));
+            assert_eq!(texture.dimension.depth_or_array_layers(), None, "a single image is not an array slice");
+            let (width, height) = (
+                texture.dimension.width().get(),
+                texture.dimension.height().expect("a 2D texture needs a height").get()
+            );
             let texels = match &texture.texels {
                 TexelData::Plain(texels) => texels,
                 TexelData::Mipmapped(_) => panic!("the image importer writes plain texel data"),
@@ -143,11 +146,14 @@ mod test {
                 .next()
                 .expect("some texture should be imported");
             assert_eq!(
-                texture.depth_or_array_slice.map(|slices| slices.get()),
+                texture.dimension.depth_or_array_layers().map(|slices| slices.get()),
                 Some(slices),
                 "one slice per cube face"
             );
-            let (width, height) = (texture.width.get(), texture.height.expect("a 2D texture needs a height").get());
+            let (width, height) = (
+                texture.dimension.width().get(),
+                texture.dimension.height().expect("a 2D texture needs a height").get()
+            );
             let texels = match &texture.texels {
                 TexelData::Plain(texels) => texels,
                 TexelData::Mipmapped(_) => panic!("the image importer writes plain texel data"),

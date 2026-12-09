@@ -139,12 +139,12 @@ mod test {
 
         assert_eq!(texture.format, TextureFormat::Rgba16Float);
         assert_eq!(
-            texture.width.get(),
+            texture.dimension.width().get(),
             1,
             "two targets must share a single texel per frame"
         );
         assert_eq!(
-            texture.height.unwrap().get(),
+            texture.dimension.height().unwrap().get(),
             frames + 1,
             "the texture needs one wrapping row on top of the baked frames"
         );
@@ -153,7 +153,7 @@ mod test {
             TexelData::Plain(texels) => texels,
             _ => panic!("baked weights must be a plain texture"),
         };
-        let width = texture.width.get() as usize;
+        let width = texture.dimension.width().get() as usize;
         let frame_bytes = width * 8;
         assert_eq!(texels.len(), frame_bytes * (frames as usize + 1));
 

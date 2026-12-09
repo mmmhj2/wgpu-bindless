@@ -162,11 +162,11 @@ fn base_weight_texture(weights: &[f32], channel_count: usize) -> TextureAsset {
 
     TextureAsset {
         format: TextureFormat::Rgba16Float,
-        dimension: TextureDimension::D2,
-        // `width` is at least one texel, so neither dimension can be zero.
-        width: NonZero::new(width).expect("base weight texture is at least one texel wide"),
-        height: NonZero::new(1),
-        depth_or_array_slice: None,
+        dimension: TextureDimension::d2(
+            // `width` is at least one texel, so neither dimension can be zero.
+            NonZero::new(width).expect("base weight texture is at least one texel wide"),
+            NonZero::new(1).expect("a base weight texture is one texel high"),
+        ),
         sampler: Sampler::default(),
         texels: TexelData::Plain(texels.into_boxed_slice()),
     }

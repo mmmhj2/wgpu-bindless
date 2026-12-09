@@ -92,10 +92,10 @@ mod test {
 
         TextureAsset {
             format: TextureFormat::Rgba16Float,
-            dimension: TextureDimension::D2,
-            width: NonZero::new(width).expect("a texture needs a width"),
-            height: Some(NonZero::new(rows.len() as u32).expect("a texture needs a height")),
-            depth_or_array_slice: None,
+            dimension: TextureDimension::d2(
+                NonZero::new(width).expect("a texture needs a width"),
+                NonZero::new(rows.len() as u32).expect("a texture needs a height"),
+            ),
             sampler: Sampler::default(),
             texels: TexelData::Plain(texels.into_boxed_slice()),
         }

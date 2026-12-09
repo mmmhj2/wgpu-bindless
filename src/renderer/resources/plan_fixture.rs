@@ -32,10 +32,10 @@ pub(crate) fn texture(width: u32, height: u32) -> TextureAsset {
     let texels = vec![0u8; width as usize * height as usize * 8];
     TextureAsset {
         format: TextureFormat::Rgba16Float,
-        dimension: TextureDimension::D2,
-        width: NonZero::new(width).expect("a test texture needs a width"),
-        height: NonZero::new(height),
-        depth_or_array_slice: None,
+        dimension: TextureDimension::d2(
+            NonZero::new(width).expect("a test texture needs a width"),
+            NonZero::new(height).expect("a test texture needs a height"),
+        ),
         sampler: Sampler::default(),
         texels: TexelData::Plain(texels.into_boxed_slice()),
     }

@@ -75,8 +75,8 @@ impl<'a> UploadContext<'a> {
     ///
     /// The bindless view type is inferred from the asset:
     /// - a `D3` asset binds as a 3D view;
-    /// - a `D2` asset with only one layer binds as a simple 2D texture;
-    /// - a `D2` asset with more than one layer binds as a 2D array view;
+    /// - a `D2 { array: None }` asset binds as a simple 2D texture;
+    /// - a `D2 { array: Some(..) }` asset binds as a 2D array view;
     /// - `D1` assets have no bindless binding array and return
     /// [`UploadError::UnsupportedTextureDimension`].
     ///
