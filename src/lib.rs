@@ -1,3 +1,5 @@
+extern crate nalgebra_glm as glm;
+
 pub mod renderer;
 pub mod app;
 pub mod asset;
