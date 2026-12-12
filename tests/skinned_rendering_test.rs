@@ -11,6 +11,7 @@ mod common;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod test {
     use std::{path::Path, sync::Arc};
+    use nalgebra::{Point3, Vector3};
     use rust_renderer::{
         asset::{
             asset_loader::AssetLoader,
@@ -112,13 +113,13 @@ mod test {
             }
 
             orchestrator.lighting_mut().set_ambient([0.05, 0.05, 0.05]);
-            let light = Light::directional(cgmath::vec3(1.0, -1.0, 1.0), [1.0, 1.0, 1.0], 3.0);
+            let light = Light::directional(Vector3::new(1.0, -1.0, 1.0), [1.0, 1.0, 1.0], 3.0);
 
             // The Fox model is ~150 units long, so the camera has to sit far
             // away; its bounding box is roughly y in [0, 79], z in [-88, 67].
             let camera = CameraPerspectiveBuilder::new()
-                .set_origin(cgmath::point3(0.0, 40.0, 200.0))
-                .set_target(cgmath::point3(0.0, 40.0, -10.0))
+                .set_origin(Point3::new(0.0, 40.0, 200.0))
+                .set_target(Point3::new(0.0, 40.0, -10.0))
                 .build();
 
             Self {

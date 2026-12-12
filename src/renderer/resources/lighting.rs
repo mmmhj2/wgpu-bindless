@@ -1,7 +1,7 @@
 use std::{cell::Cell, default, num::NonZero};
 
 use bytemuck::Zeroable;
-use cgmath::Angle;
+use nalgebra::{Point3, Vector3};
 
 /// Maximum number of lights that can be uploaded to the GPU at once.
 pub const MAX_LIGHTS: usize = 64;
@@ -10,31 +10,33 @@ pub const MAX_LIGHTS: usize = 64;
 #[derive(Debug, Clone)]
 pub struct LightCutoff {
     pub range: f32,
-    pub inner_cone: cgmath::Rad<f32>,
-    pub outer_cone: cgmath::Rad<f32>
+    /// Inner cone angle, in radians.
+    pub inner_cone: f32,
+    /// Outer cone angle, in radians.
+    pub outer_cone: f32
 }
 
 impl default::Default for LightCutoff {
     fn default() -> Self {
-        Self { range: 0.0, inner_cone: cgmath::Rad(0.0), outer_cone: cgmath::Rad(0.0) }
+        Self { range: 0.0, inner_cone: 0.0, outer_cone: 0.0 }
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct LightPoint {
-    pub position: cgmath::Point3<f32>,
+    pub position: Point3<f32>,
     pub cutoff: Option<LightCutoff>
 }
 
 #[derive(Debug, Clone)]
 pub struct LightDirectional {
-    pub direction: cgmath::Vector3<f32>
+    pub direction: Vector3<f32>
 }
 
 #[derive(Debug, Clone)]
 pub struct LightSpot {
-    pub position: cgmath::Point3<f32>,
-    pub direction: cgmath::Vector3<f32>,
+    pub position: Point3<f32>,
+    pub direction: Vector3<f32>,
     pub cutoff: LightCutoff
 }
 
@@ -71,7 +73,7 @@ pub struct Light {
 }
 
 impl Light {
-    pub fn directional(direction: cgmath::Vector3<f32>, color: [f32; 3], intensity: f32) -> Self {
+    pub fn directional(direction: Vector3<f32>, color: [f32; 3], intensity: f32) -> Self {
         Self {
             color,
             intensity,
@@ -83,7 +85,7 @@ impl Light {
         }
     }
 
-    pub fn point(position: cgmath::Point3<f32>, color: [f32; 3], intensity: f32, range: Option<f32>) -> Self {
+    pub fn point(position: Point3<f32>, color: [f32; 3], intensity: f32, range: Option<f32>) -> Self {
         Self {
             color,
             intensity,
@@ -97,13 +99,13 @@ impl Light {
     }
 
     pub fn spot(
-        position: cgmath::Point3<f32>,
-        direction: cgmath::Vector3<f32>,
+        position: Point3<f32>,
+        direction: Vector3<f32>,
         color: [f32; 3],
         intensity: f32,
         range: f32,
-        inner_cone: cgmath::Rad<f32>,
-        outer_cone: cgmath::Rad<f32>,
+        inner_cone: f32,
+        outer_cone: f32,
     ) -> Self {
         Self {
             color,
@@ -335,7 +337,7 @@ mod test {
 
     #[test]
     fn directional_light_bakes_intensity_into_radiance() {
-        let light = Light::directional(cgmath::vec3(0.0, -1.0, 0.0), [0.5, 0.25, 0.125], 4.0);
+        let light = Light::directional(Vector3::new(0.0, -1.0, 0.0), [0.5, 0.25, 0.125], 4.0);
         let gpu = light.to_gpu();
 
         assert_eq!(gpu.color_kind, [2.0, 1.0, 0.5, 0.0]);
@@ -346,13 +348,13 @@ mod test {
     #[test]
     fn spot_light_precomputes_cone_cosines() {
         let light = Light::spot(
-            cgmath::point3(1.0, 2.0, 3.0),
-            cgmath::vec3(0.0, 0.0, 1.0),
+            Point3::new(1.0, 2.0, 3.0),
+            Vector3::new(0.0, 0.0, 1.0),
             [1.0, 1.0, 1.0],
             1.0,
             10.0,
-            cgmath::Rad(0.0),
-            cgmath::Rad(std::f32::consts::FRAC_PI_2),
+            0.0,
+            std::f32::consts::FRAC_PI_2,
         );
         let gpu = light.to_gpu();
 

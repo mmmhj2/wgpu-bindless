@@ -1,4 +1,4 @@
-use cgmath::{InnerSpace, Zero};
+use nalgebra::{Vector2, Vector3};
 
 /// Errors from recalculating vertex tangents.
 #[derive(Debug, thiserror::Error)]
@@ -115,10 +115,10 @@ pub trait NormalRecalculator : VertexReconditionable {
     fn recalculate_normals(&mut self) -> Result<(), ReconditionerError> {
         // Collect the positions first so the exclusive normal-column borrow
         // below does not conflict with the position borrow.
-        let positions: Vec<cgmath::Vector3<f32>> = self
+        let positions: Vec<Vector3<f32>> = self
             .get_position_buffer()
             .iter()
-            .map(|position| (*position).into())
+            .map(|&position| Vector3::from(position))
             .collect();
 
         let triangles: Vec<[usize; 3]> = match self.get_index_buffer() {
@@ -143,16 +143,16 @@ pub trait NormalRecalculator : VertexReconditionable {
             }
         };
 
-        let mut accumulated = vec![cgmath::Vector3::<f32>::zero(); positions.len()];
+        let mut accumulated = vec![Vector3::<f32>::zeros(); positions.len()];
         for [a, b, c] in triangles {
-            let face = (positions[b] - positions[a]).cross(positions[c] - positions[a]);
+            let face = (positions[b] - positions[a]).cross(&(positions[c] - positions[a]));
             accumulated[a] += face;
             accumulated[b] += face;
             accumulated[c] += face;
         }
 
         for (normal, accumulated) in self.get_normal_buffer_mut().iter_mut().zip(accumulated) {
-            if accumulated.magnitude2() > 0.0 {
+            if accumulated.magnitude_squared() > 0.0 {
                 *normal = accumulated.normalize().into();
             }
         }
@@ -173,13 +173,13 @@ pub trait TangentRecalculator : VertexReconditionable {
     fn get_tangent_buffer_mut(&mut self) -> &mut Vec<[f32; 4]>;
 
     /// Performs Gram-Schmidt normalization and write tangent attribute
-    fn renormalize_and_write(&mut self, tangents1: Vec<cgmath::Vector3<f32>>, tangents2: Vec<cgmath::Vector3<f32>>) {
+    fn renormalize_and_write(&mut self, tangents1: Vec<Vector3<f32>>, tangents2: Vec<Vector3<f32>>) {
         // Collect the normals first so the exclusive tangent-column borrow
         // below does not conflict with the normal borrow.
-        let normals: Vec<cgmath::Vector3<f32>> = self
+        let normals: Vec<Vector3<f32>> = self
             .get_normal_buffer()
             .iter()
-            .map(|normal| (*normal).into())
+            .map(|&normal| Vector3::from(normal))
             .collect();
 
         for i in 0..self.get_tangent_buffer_mut().len()
@@ -188,17 +188,17 @@ pub trait TangentRecalculator : VertexReconditionable {
             let t = tangents1[i];
 
             // Gram-Schmidt orthogonalize
-            let tgt: [f32; 3] = cgmath::InnerSpace::normalize(t - n * cgmath::dot(n, t) ).into();
-            let w = if cgmath::dot(n.cross(t), tangents2[i]) < 0.0 { -1.0 } else { 1.0 };
+            let tgt: [f32; 3] = (t - n * n.dot(&t)).normalize().into();
+            let w = if n.cross(&t).dot(&tangents2[i]) < 0.0 { -1.0 } else { 1.0 };
             // Calculate handedness
             self.get_tangent_buffer_mut()[i] = [tgt[0], tgt[1], tgt[2], w];
         }
     }
 
     fn solve_direction(
-        v: [cgmath::Vector3<f32>; 3],
-        w: [cgmath::Vector2<f32>; 3]
-    ) -> (cgmath::Vector3<f32>, cgmath::Vector3<f32>) {
+        v: [Vector3<f32>; 3],
+        w: [Vector2<f32>; 3]
+    ) -> (Vector3<f32>, Vector3<f32>) {
         let x1 = v[1].x - v[0].x;
         let x2 = v[2].x - v[0].x;
         let y1 = v[1].y - v[0].y;
@@ -212,15 +212,15 @@ pub trait TangentRecalculator : VertexReconditionable {
         let t2 = w[2].y - w[0].y;
         
         let r = 1.0f32 / (s1 * t2 - s2 * t1);
-        let sdir = cgmath::vec3((t2 * x1 - t1 * x2) * r, (t2 * y1 - t1 * y2) * r,
+        let sdir = Vector3::new((t2 * x1 - t1 * x2) * r, (t2 * y1 - t1 * y2) * r,
                 (t2 * z1 - t1 * z2) * r);
-        let tdir = cgmath::vec3((s1 * x2 - s2 * x1) * r, (s1 * y2 - s2 * y1) * r,
+        let tdir = Vector3::new((s1 * x2 - s2 * x1) * r, (s1 * y2 - s2 * y1) * r,
                 (s1 * z2 - s2 * z1) * r);
 
         (sdir, tdir)
     }
 
-    fn recalculate_tangents_unindexed(&self) -> Result<(Vec<cgmath::Vector3<f32>>, Vec<cgmath::Vector3<f32>>), ReconditionerError>{
+    fn recalculate_tangents_unindexed(&self) -> Result<(Vec<Vector3<f32>>, Vec<Vector3<f32>>), ReconditionerError>{
         let position = self.get_position_buffer();
         let uv0 = self
             .get_uv0_buffer()
@@ -231,17 +231,17 @@ pub trait TangentRecalculator : VertexReconditionable {
         }
 
         let mut tangents1 = Vec::new();
-        tangents1.resize(position.len(), cgmath::Vector3::<f32>::zero());
+        tangents1.resize(position.len(), Vector3::<f32>::zeros());
         let mut tangents2 = Vec::new();
-        tangents2.resize(position.len(), cgmath::Vector3::<f32>::zero());
+        tangents2.resize(position.len(), Vector3::<f32>::zeros());
 
         for i in (0..position.len()).step_by(3) {
-            let v: [cgmath::Vector3<f32>; 3] = [
+            let v: [Vector3<f32>; 3] = [
                 position[i].into(),
                 position[i+1].into(),
                 position[i+2].into()
             ];
-            let w: [cgmath::Vector2<f32>; 3] = [
+            let w: [Vector2<f32>; 3] = [
                 uv0[i].into(),
                 uv0[i+1].into(),
                 uv0[i+2].into()
@@ -261,7 +261,7 @@ pub trait TangentRecalculator : VertexReconditionable {
         Ok((tangents1, tangents2))
     }
 
-    fn recalculate_tangents_indexed(&self)  -> Result<(Vec<cgmath::Vector3<f32>>, Vec<cgmath::Vector3<f32>>), ReconditionerError> {
+    fn recalculate_tangents_indexed(&self)  -> Result<(Vec<Vector3<f32>>, Vec<Vector3<f32>>), ReconditionerError> {
         let index_buffer = self.get_index_buffer()
             .ok_or(ReconditionerError::NonTriangularIndices(0))?;
 
@@ -275,17 +275,17 @@ pub trait TangentRecalculator : VertexReconditionable {
             .expect("the caller checks the UV column before reaching here");
 
         let mut tangents1 = Vec::new();
-        tangents1.resize(position.len(), cgmath::Vector3::<f32>::zero());
+        tangents1.resize(position.len(), Vector3::<f32>::zeros());
         let mut tangents2 = Vec::new();
-        tangents2.resize(position.len(), cgmath::Vector3::<f32>::zero());
+        tangents2.resize(position.len(), Vector3::<f32>::zeros());
 
         for i in (0..index_buffer.len()).step_by(3) {
-            let v: [cgmath::Vector3<f32>; 3] = [
+            let v: [Vector3<f32>; 3] = [
                 position[index_buffer[i] as usize].into(),
                 position[index_buffer[i+1] as usize].into(),
                 position[index_buffer[i+2] as usize].into()
             ];
-            let w: [cgmath::Vector2<f32>; 3] = [
+            let w: [Vector2<f32>; 3] = [
                 uv0[index_buffer[i] as usize].into(),
                 uv0[index_buffer[i+1] as usize].into(),
                 uv0[index_buffer[i+2] as usize].into()

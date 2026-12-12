@@ -1,6 +1,6 @@
 use std::{path::Path, sync::Arc};
 
-use cgmath::{InnerSpace, SquareMatrix, Transform};
+use nalgebra::{Point3, Rotation3, Unit, Vector3, Vector4};
 use rust_renderer::{
     asset::{
         asset_loader::AssetLoader,
@@ -33,29 +33,29 @@ struct State {
 
 impl State {
     /// Rotate the camera with a rotation in axis-angle (in degree) representation in the world space.
-    pub fn rotate_camera_ws(&mut self, rotate_axis_angle: cgmath::Vector3<f32>) {
-        let angle = rotate_axis_angle.magnitude();
+    pub fn rotate_camera_ws(&mut self, rotate_axis_angle: Vector3<f32>) {
+        let angle = rotate_axis_angle.norm();
         let axis = rotate_axis_angle.normalize();
 
-        let rotmat = cgmath::Matrix3::from_axis_angle(axis, cgmath::Deg(angle));
-        let new_origin = rotmat.transform_point(self.camera.get_underlying_camera().get_origin());
+        let rotmat = Rotation3::from_axis_angle(&Unit::new_normalize(axis), angle.to_radians());
+        let new_origin = rotmat.transform_point(&self.camera.get_underlying_camera().get_origin());
         let new_up = rotmat * self.camera.get_underlying_camera().get_up();
         self.camera = CameraPerspectiveBuilder::new().set_origin(new_origin).set_up(new_up).build();
     }
 
     /// Rotate the camera with a rotation in axis-angle (in degree) representation in the camera space.
-    pub fn rotate_camera_cs(&mut self, rotate_axis_angle: cgmath::Vector3<f32>) {
-        let vec = cgmath::vec4(rotate_axis_angle.x, rotate_axis_angle.y, rotate_axis_angle.z, 0.0);
-        let vec_ws = self.camera.get_view_matrix().invert().expect("view matrix should be invertible") * vec;
-        self.rotate_camera_ws(vec_ws.truncate());
+    pub fn rotate_camera_cs(&mut self, rotate_axis_angle: Vector3<f32>) {
+        let vec = Vector4::new(rotate_axis_angle.x, rotate_axis_angle.y, rotate_axis_angle.z, 0.0);
+        let vec_ws = self.camera.get_view_matrix().try_inverse().expect("view matrix should be invertible") * vec;
+        self.rotate_camera_ws(Vector3::new(vec_ws.x, vec_ws.y, vec_ws.z));
     }
 
     /// Rotate the directional light with an axis-angle (in degree) rotation.
-    pub fn rotate_light_ws(&mut self, rotate_axis_angle: cgmath::Vector3<f32>) {
-        let angle = rotate_axis_angle.magnitude();
+    pub fn rotate_light_ws(&mut self, rotate_axis_angle: Vector3<f32>) {
+        let angle = rotate_axis_angle.norm();
         let axis = rotate_axis_angle.normalize();
 
-        let rotmat = cgmath::Matrix3::from_axis_angle(axis, cgmath::Deg(angle));
+        let rotmat = Rotation3::from_axis_angle(&Unit::new_normalize(axis), angle.to_radians());
         match &mut self.light.light {
             LightKindEnum::Directional(d) => d.direction = rotmat * d.direction,
             _ => panic!("Light is not directional")
@@ -156,11 +156,11 @@ impl RendererState for State {
         };
         skybox.set_texture(skybox_texture);
 
-        let camera = CameraPerspectiveBuilder::new().set_origin(cgmath::point3(0.0, 0.0, 3.0)).build();
+        let camera = CameraPerspectiveBuilder::new().set_origin(Point3::new(0.0, 0.0, 3.0)).build();
 
         // Scene lighting: a single directional light plus a faint ambient term.
         orchestrator.lighting_mut().set_ambient([0.03, 0.03, 0.03]);
-        let light = Light::directional(cgmath::vec3(1.0, 0.0, 0.0), [1.0, 0.95, 0.9], 3.0);
+        let light = Light::directional(Vector3::new(1.0, 0.0, 0.0), [1.0, 0.95, 0.9], 3.0);
 
         Self {
             orchestrator,
@@ -274,14 +274,14 @@ impl ApplicationHandler<State> for MyAppState {
                 ..
             } => match (code, key_state.is_pressed()) {
                 (KeyCode::Escape, true) => event_loop.exit(),
-                (KeyCode::KeyA, _) => state.rotate_camera_cs(cgmath::vec3(0.0, -1.0, 0.0)),
-                (KeyCode::KeyD, _) => state.rotate_camera_cs(cgmath::vec3(0.0,  1.0, 0.0)),
-                (KeyCode::KeyW, _) => state.rotate_camera_cs(cgmath::vec3(-1.0, 0.0, 0.0)),
-                (KeyCode::KeyS, _) => state.rotate_camera_cs(cgmath::vec3( 1.0, 0.0, 0.0)),
-                (KeyCode::ArrowUp   , _) => state.rotate_light_ws(cgmath::vec3(-1.0, 0.0, 0.0)),
-                (KeyCode::ArrowDown , _) => state.rotate_light_ws(cgmath::vec3( 1.0, 0.0, 0.0)),
-                (KeyCode::ArrowLeft , _) => state.rotate_light_ws(cgmath::vec3(1.0, -1.0, 0.0)),
-                (KeyCode::ArrowRight, _) => state.rotate_light_ws(cgmath::vec3(0.0,  1.0, 0.0)),
+                (KeyCode::KeyA, _) => state.rotate_camera_cs(Vector3::new(0.0, -1.0, 0.0)),
+                (KeyCode::KeyD, _) => state.rotate_camera_cs(Vector3::new(0.0,  1.0, 0.0)),
+                (KeyCode::KeyW, _) => state.rotate_camera_cs(Vector3::new(-1.0, 0.0, 0.0)),
+                (KeyCode::KeyS, _) => state.rotate_camera_cs(Vector3::new( 1.0, 0.0, 0.0)),
+                (KeyCode::ArrowUp   , _) => state.rotate_light_ws(Vector3::new(-1.0, 0.0, 0.0)),
+                (KeyCode::ArrowDown , _) => state.rotate_light_ws(Vector3::new( 1.0, 0.0, 0.0)),
+                (KeyCode::ArrowLeft , _) => state.rotate_light_ws(Vector3::new(1.0, -1.0, 0.0)),
+                (KeyCode::ArrowRight, _) => state.rotate_light_ws(Vector3::new(0.0,  1.0, 0.0)),
                 _ => {}
             },
             _ => {}
