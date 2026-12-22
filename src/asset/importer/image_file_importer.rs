@@ -157,7 +157,8 @@ impl ImageFileImporter {
 impl AssetImporter for ImageFileImporter {
     const IMPORTER_ID: &'static str = "image_file";
     /// 3: generates the mip chain selected by the mipmap policy.
-    const IMPORTER_VERSION: u32 = 3;
+    /// 4: generates the mip chain with the Vulkan linear blit filtering model.
+    const IMPORTER_VERSION: u32 = 4;
 
     fn import(self, context: &mut super::ImporterContext) -> Result<(), ImportError> {
         context.record_source(&self.source);
@@ -226,7 +227,8 @@ impl ImageArrayImporter {
 impl AssetImporter for ImageArrayImporter {
     const IMPORTER_ID: &'static str = "image_array";
     /// 3: generates the mip chain selected by the mipmap policy.
-    const IMPORTER_VERSION: u32 = 3;
+    /// 4: generates the mip chain with the Vulkan linear blit filtering model.
+    const IMPORTER_VERSION: u32 = 4;
 
     fn import(self, context: &mut super::ImporterContext) -> Result<(), ImportError> {
         if self.sources.is_empty() {

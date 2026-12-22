@@ -185,6 +185,44 @@ mod test {
             .expect("a generated chain should upload");
         assert_eq!(texture.mip_level_count(), 3, "4x4 -> 2x2 -> 1x1");
 
+        // Non-square chains keep a short axis at 1 instead of shifting it to 0.
+        let rectangle_dimension = TextureDimension::d2(nz(5), nz(3));
+        let rectangle_texels = apply_policy(
+            ImageMipmapGenerationPolicy::GenerateIfMissing,
+            TextureFormat::Rgba8Unorm,
+            rectangle_dimension,
+            vec![64u8; 5 * 3 * 4].into_boxed_slice(),
+        )
+        .expect("non-square mip generation should succeed");
+        let rectangle_asset = TextureAsset {
+            format: TextureFormat::Rgba8Unorm,
+            dimension: rectangle_dimension,
+            sampler: Default::default(),
+            texels: rectangle_texels,
+        };
+        let rectangle_texture = create_texture(device, queue, "generated rectangle chain", &rectangle_asset)
+            .expect("a non-square generated chain should upload");
+        assert_eq!(rectangle_texture.mip_level_count(), 3, "5x3 -> 2x1 -> 1x1");
+
+        // A volume texture shrinks its depth too, stopping at 1.
+        let volume_dimension = TextureDimension::d3(nz(8), nz(8), nz(5));
+        let volume_texels = apply_policy(
+            ImageMipmapGenerationPolicy::GenerateIfMissing,
+            TextureFormat::Rgba8Unorm,
+            volume_dimension,
+            vec![64u8; 8 * 8 * 5 * 4].into_boxed_slice(),
+        )
+        .expect("volume mip generation should succeed");
+        let volume_asset = TextureAsset {
+            format: TextureFormat::Rgba8Unorm,
+            dimension: volume_dimension,
+            sampler: Default::default(),
+            texels: volume_texels,
+        };
+        let volume_texture = create_texture(device, queue, "generated volume chain", &volume_asset)
+            .expect("a generated volume chain should upload");
+        assert_eq!(volume_texture.mip_level_count(), 4, "8x8x5 -> 4x4x2 -> 2x2x1 -> 1x1x1");
+
         // The skybox is a mipmapped cube: six square layers, halved per level.
         let cube_dimension = TextureDimension::d2_array(nz(4), nz(4), nz(6));
         let cube_texels = apply_policy(

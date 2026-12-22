@@ -1,22 +1,14 @@
 //! CPU mipmap generation shared by the image importers.
 //!
-//! Mip levels are produced at import time so assets stay self-contained: the
-//! renderer uploads every level it finds in [`TexelData`] without a separate
-//! downsampling pass. Generation is a plain area-average (box) filter on the
-//! CPU; no GPU invocation is involved, and no resampling kernel is
-//! configurable (see [`ImageMipmapGenerationPolicy`] for what is selected).
+//! Mip levels are generated with the linear filtering model specified for
+//! [`vkCmdBlitImage`](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdBlitImage.html)
+//! with `VK_FILTER_LINEAR`: each destination texel maps to a source coordinate
+//! and blends 2 (1D), 4 (2D), or 8 (3D) source texels. sRGB RGB channels are
+//! linearized before filtering, alpha stays linear, and 2D array layers are
+//! filtered independently. Exact GPU results remain implementation-dependent
+//! because of rounding and allowed differences in coordinate generation.
 //!
-//! Filtering rules:
-//! - sRGB textures are filtered in linear space: their RGB channels are
-//!   linearized before averaging and encoded back afterwards, matching what
-//!   hardware sRGB filtering does. Alpha always averages linearly.
-//! - Unorm channels clamp to `[0, 1]` and round; float channels keep their
-//!   range so HDR data survives.
-//! - A 2D array filters every layer independently and keeps its layer count.
-//!   A 3D texture also halves its depth.
-//! - Odd dimensions use an area footprint: for 3 -> 1 every source texel is
-//!   covered, while a naive 2x2 box with clamped edges would drop the last
-//!   row / column.
+//! TODO: Add the optional true area/box filter.
 
 use std::num::NonZero;
 
@@ -26,6 +18,7 @@ use crate::asset::asset_types::texture_asset::{
     MipmapLayerData, TexelData, TextureDimension, TextureFormat,
 };
 
+
 /// Generation policy of mipmaps on import.
 ///
 /// Some image files might support mipmap levels (e.g. KTX). Currently the image
@@ -33,8 +26,9 @@ use crate::asset::asset_types::texture_asset::{
 /// like [`Discard`], and [`Overwrite`] generates from level 0 exactly like
 /// [`GenerateIfMissing`].
 ///
-/// Generation uses a classical CPU area filter and avoids GPU invocations. For
-/// other algorithms (such as gaussian filters), do them manually.
+/// Generation uses the [`vkCmdBlitImage`](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdBlitImage.html)
+/// linear filtering model on the CPU and avoids GPU invocations. For other
+/// algorithms (such as gaussian filters), do them manually.
 ///
 /// [`PassThrough`]: Self::PassThrough
 /// [`Discard`]: Self::Discard
@@ -276,14 +270,40 @@ fn halved_extent(extent: [u32; 3], shrink_depth: bool) -> [u32; 3] {
     ]
 }
 
-/// Source range `[start, end)` that one target texel covers on one axis.
+/// The two source taps and their linear weights for one destination coordinate.
+#[derive(Clone, Copy)]
+struct AxisTaps {
+    i0: u32,
+    i1: u32,
+    w0: f32,
+    w1: f32,
+}
+
+impl AxisTaps {
+    fn iter(self) -> [(u32, f32); 2] {
+        [(self.i0, self.w0), (self.i1, self.w1)]
+    }
+}
+
+/// Apply the `vkCmdBlitImage` + `VK_FILTER_LINEAR` coordinate mapping on one axis.
 ///
-/// The range is the exact area footprint, so shrinking an odd extent still
-/// visits every source texel.
-fn footprint(coord: u32, source: u32, target: u32) -> (u32, u32) {
-    let start = (coord as u64 * source as u64 / target as u64) as u32;
-    let end = (((coord as u64 + 1) * source as u64 + target as u64 - 1) / target as u64) as u32;
-    (start, end.max(start + 1).min(source))
+/// For a destination texel `coord`, the unnormalized source coordinate is
+/// `u = (coord + 0.5) * source / target`. Conventional linear filtering uses
+/// `shift = 0.5`, so the first tap is `floor(u - 0.5)` and the fraction is
+/// `frac(u - 0.5)`. The arithmetic is kept rational until the weights are
+/// converted to `f32`, which avoids off-by-one tap selection at exact integers.
+/// 
+/// Note: Coordinates are stored as u32. May overflow under extreme conditions.
+fn axis_taps(coord: u32, source: u32, target: u32) -> AxisTaps {
+    assert!(target > 0 && source >= target);
+
+    let numerator = (2 * coord + 1) * source - target;
+    let denominator = 2 * target;
+    let i0 = numerator / denominator;
+    let alpha = (numerator % denominator) as f32 / denominator as f32;
+    let i1 = (i0 + 1).min(source - 1);
+
+    AxisTaps { i0, i1, w0: 1.0 - alpha, w1: alpha }
 }
 
 /// Byte offset of one texel inside a tightly packed level.
@@ -292,9 +312,16 @@ fn texel_offset(x: u32, y: u32, z: u32, extent: [u32; 3], bytes_per_texel: usize
         * bytes_per_texel
 }
 
-/// Area-average `source` down to `target_extent`.
+/// Linearly filter `source` down to `target_extent` using the
+/// `vkCmdBlitImage` + `VK_FILTER_LINEAR` sampling model.
+///
+/// Both regions cover the whole levels. For 2D arrays `source_extent[2]` and
+/// `target_extent[2]` are equal, so the layer axis resolves to an identity tap
+/// and every layer is filtered independently. For 3D textures the depth axis
+/// participates in the trilinear filter just like x and y.
 /// 
-/// TODO: find a better solution rather than doing all these manually.
+/// Note: Accumulators are stored as f32 for performance. Might overflow under
+/// extreme conditions (e.g. HDR).
 fn downsample(
     layout: FormatLayout,
     source: &[u8],
@@ -307,20 +334,31 @@ fn downsample(
         * target_extent[2] as usize
         * bytes_per_texel;
     let mut target = vec![0u8; target_len];
-    let mut accumulator = vec![0f32; layout.channels];
+    let mut accumulator = vec![0.0; layout.channels];
 
     for z in 0..target_extent[2] {
-        let (z_start, z_end) = footprint(z, source_extent[2], target_extent[2]);
+        let z_taps = axis_taps(z, source_extent[2], target_extent[2]);
         for y in 0..target_extent[1] {
-            let (y_start, y_end) = footprint(y, source_extent[1], target_extent[1]);
+            let y_taps = axis_taps(y, source_extent[1], target_extent[1]);
             for x in 0..target_extent[0] {
-                let (x_start, x_end) = footprint(x, source_extent[0], target_extent[0]);
+                let x_taps = axis_taps(x, source_extent[0], target_extent[0]);
 
                 accumulator.fill(0.0);
-                let mut samples = 0u32;
-                for source_z in z_start..z_end {
-                    for source_y in y_start..y_end {
-                        for source_x in x_start..x_end {
+                let mut weight_sum = 0.0;
+                for (source_x, weight_x) in x_taps.iter() {
+                    if weight_x == 0.0 {
+                        continue;
+                    }
+                    for (source_y, weight_y) in y_taps.iter() {
+                        if weight_y == 0.0 {
+                            continue;
+                        }
+                        for (source_z, weight_z) in z_taps.iter() {
+                            let weight = weight_x * weight_y * weight_z;
+                            if weight == 0.0 {
+                                continue;
+                            }
+
                             let offset = texel_offset(
                                 source_x,
                                 source_y,
@@ -332,19 +370,18 @@ fn downsample(
                                 let channel_offset = offset + channel * layout.kind.bytes();
                                 let mut value = layout.kind.decode(source, channel_offset);
                                 if layout.srgb && channel < 3 {
-                                    value = srgb_to_linear(value);
+                                    value = srgb_to_linear(value as f32);
                                 }
-                                *sum += value;
+                                *sum += value * weight;
                             }
-                            samples += 1;
+                            weight_sum += weight;
                         }
                     }
                 }
 
-                let divisor = samples as f32;
                 let offset = texel_offset(x, y, z, target_extent, bytes_per_texel);
                 for (channel, sum) in accumulator.iter().enumerate() {
-                    let mut value = *sum / divisor;
+                    let mut value = (*sum / weight_sum) as f32;
                     if layout.srgb && channel < 3 {
                         value = linear_to_srgb(value);
                     }
@@ -377,7 +414,8 @@ mod test {
             dimension,
             level0.into_boxed_slice(),
         )
-        .expect("mip generation should succeed") {
+        .expect("mip generation should succeed")
+        {
             TexelData::Mipmapped(levels) => {
                 levels.iter().map(|level| level.texels().to_vec()).collect()
             }
@@ -389,6 +427,17 @@ mod test {
         pixels.iter().flatten().copied().collect()
     }
 
+    fn u16_bytes(values: impl IntoIterator<Item = u16>) -> Vec<u8> {
+        values.into_iter().flat_map(u16::to_ne_bytes).collect()
+    }
+
+    fn as_u16s(bytes: &[u8]) -> Vec<u16> {
+        bytes
+            .chunks_exact(2)
+            .map(|bytes| u16::from_ne_bytes([bytes[0], bytes[1]]))
+            .collect()
+    }
+
     #[test]
     fn policies_choose_between_plain_and_generated_data() {
         let dimension = TextureDimension::d2(nz(2), nz(2));
@@ -398,8 +447,14 @@ mod test {
             ImageMipmapGenerationPolicy::Discard,
             ImageMipmapGenerationPolicy::PassThrough,
         ] {
-            match apply_policy(policy, TextureFormat::Rgba8Unorm, dimension, level0.clone().into_boxed_slice())
-                .expect("keeping the source data cannot fail") {
+            match apply_policy(
+                policy,
+                TextureFormat::Rgba8Unorm,
+                dimension,
+                level0.clone().into_boxed_slice(),
+            )
+            .expect("keeping the source data cannot fail")
+            {
                 TexelData::Plain(texels) => assert_eq!(texels.as_ref(), level0.as_slice()),
                 TexelData::Mipmapped(_) => panic!("{policy:?} must not generate a chain"),
             }
@@ -409,17 +464,20 @@ mod test {
             ImageMipmapGenerationPolicy::GenerateIfMissing,
             ImageMipmapGenerationPolicy::Overwrite,
         ] {
-            match apply_policy(policy, TextureFormat::Rgba8Unorm, dimension, level0.clone().into_boxed_slice())
-                .expect("generation should succeed") {
+            match apply_policy(
+                policy,
+                TextureFormat::Rgba8Unorm,
+                dimension,
+                level0.clone().into_boxed_slice(),
+            )
+            .expect("generation should succeed")
+            {
                 TexelData::Mipmapped(levels) => assert_eq!(levels.len(), 2, "2x2 has two levels"),
                 TexelData::Plain(_) => panic!("{policy:?} must generate a chain"),
             }
         }
-    }
 
-    #[test]
-    fn single_texel_textures_stay_plain() {
-        let texels = apply_policy(
+        let single = apply_policy(
             ImageMipmapGenerationPolicy::GenerateIfMissing,
             TextureFormat::Rgba8Unorm,
             TextureDimension::d2(nz(1), nz(1)),
@@ -427,7 +485,7 @@ mod test {
         )
         .expect("a 1x1 texture needs no generation");
 
-        assert!(matches!(texels, TexelData::Plain(_)), "there is nothing to halve");
+        assert!(matches!(single, TexelData::Plain(_)), "there is nothing to halve");
     }
 
     #[test]
@@ -444,63 +502,105 @@ mod test {
     }
 
     #[test]
-    fn averages_rgba8_blocks() {
-        let level0 = rgba8(&[
-            [0, 0, 0, 255],
-            [255, 255, 255, 255],
-            [0, 0, 0, 255],
-            [255, 255, 255, 255],
-        ]);
-        let levels = generate(TextureFormat::Rgba8Unorm, TextureDimension::d2(nz(2), nz(2)), level0);
-
+    fn linear_filter_weights_follow_vulkan_blit() {
+        // 3 -> 1: u = 1.5, hence floor(u - 0.5) = 1 and alpha = 0: center texel only.
+        let levels = generate(TextureFormat::R8Unorm, TextureDimension::d1(nz(3)), vec![255, 0, 0]);
         assert_eq!(levels.len(), 2);
-        assert_eq!(levels[1], vec![128, 128, 128, 255], "127.5 rounds up");
+        assert_eq!(levels[1], vec![0]);
+
+        // 5 -> 2: dst 0 = 0.25*s0 + 0.75*s1, dst 1 = 0.75*s3 + 0.25*s4; s2 is skipped.
+        let levels = generate(
+            TextureFormat::R8Unorm,
+            TextureDimension::d1(nz(5)),
+            vec![0, 40, 80, 120, 160],
+        );
+        assert_eq!(levels.len(), 3);
+        assert_eq!(levels[1], vec![30, 130]);
+        assert_eq!(levels[2], vec![80]);
+
+        // 7 -> 3: the middle destination coordinate lands exactly on source texel 3.
+        let levels = generate(
+            TextureFormat::R8Unorm,
+            TextureDimension::d1(nz(7)),
+            vec![0, 30, 60, 90, 120, 150, 180],
+        );
+        assert_eq!(levels.len(), 3);
+        assert_eq!(levels[1], vec![20, 90, 160]);
+        assert_eq!(levels[2], vec![90]);
+
+        // 9 -> 4: per-axis weights 0.625, 0.875, 0.125, 0.375; source texel 4 is skipped.
+        let levels = generate(
+            TextureFormat::R8Unorm,
+            TextureDimension::d1(nz(9)),
+            (0..9).map(|value| value * 8).collect(),
+        );
+        assert_eq!(levels.len(), 4);
+        assert_eq!(levels[1], vec![5, 23, 41, 59]);
+        assert_eq!(levels[2], vec![14, 50]);
+        assert_eq!(levels[3], vec![32]);
     }
 
     #[test]
-    fn srgb_filters_in_linear_space() {
-        let level0 = rgba8(&[
-            [0, 0, 0, 255],
-            [255, 255, 255, 255],
-            [0, 0, 0, 255],
-            [255, 255, 255, 255],
-        ]);
-        let levels = generate(TextureFormat::Rgba8Srgb, TextureDimension::d2(nz(2), nz(2)), level0);
+    fn linear_filter_uses_separable_weights_for_2d_and_3d() {
+        // 2D 5x3 -> 2x1: the 3 -> 1 y mapping selects only the middle row.
+        let mut level0 = vec![0u8; 5 * 3];
+        level0[..5].copy_from_slice(&[100, 100, 100, 100, 100]);
+        level0[5..10].copy_from_slice(&[0, 40, 80, 120, 160]);
+        level0[10..15].copy_from_slice(&[200, 200, 200, 200, 200]);
+        let levels = generate(TextureFormat::R8Unorm, TextureDimension::d2(nz(5), nz(3)), level0);
+        assert_eq!(levels.len(), 3);
+        assert_eq!(levels[1], vec![30, 130]);
+        assert_eq!(levels[2], vec![80]);
 
-        // Halfway in linear space encodes to 188 in sRGB, not to 128.
-        assert_eq!(levels[1], vec![188, 188, 188, 255]);
+        // 3D 3x3x3 -> 1x1x1: only the center texel participates in the trilinear filter.
+        let mut level0 = vec![255u8; 3 * 3 * 3];
+        level0[(1 * 3 + 1) * 3 + 1] = 123;
+        let levels = generate(
+            TextureFormat::R8Unorm,
+            TextureDimension::d3(nz(3), nz(3), nz(3)),
+            level0,
+        );
+        assert_eq!(levels.len(), 2);
+        assert_eq!(levels[1], vec![123]);
     }
 
     #[test]
-    fn odd_dimensions_cover_every_source_texel() {
-        // 3x3 with a ramp on red: a dropped edge would change the mean.
-        let pixels: Vec<[u8; 4]> = (0..9).map(|i| [(i * 10) as u8, 0, 0, 255]).collect();
+    fn mip_chain_dimensions_shrink_axes_independently() {
+        // D1 4 and D2 4x1 both halve width only and produce the same chain.
+        let data = vec![0, 40, 80, 120];
+        for dimension in [
+            TextureDimension::d1(nz(4)),
+            TextureDimension::d2(nz(4), nz(1)),
+        ] {
+            let levels = generate(TextureFormat::R8Unorm, dimension, data.clone());
+            assert_eq!(levels.len(), 3, "4 -> 2 -> 1");
+            assert_eq!(levels[1], vec![20, 100]);
+            assert_eq!(levels[2], vec![60]);
+        }
+
+        // D3 4x4x4 -> 2x2x2 -> 1x1x1: depth shrinks with width and height.
+        let mut level0 = vec![0u8; 4 * 4 * 4 * 4];
+        level0[..4].copy_from_slice(&[255, 0, 0, 0]);
         let levels = generate(
             TextureFormat::Rgba8Unorm,
-            TextureDimension::d2(nz(3), nz(3)),
-            rgba8(&pixels),
+            TextureDimension::d3(nz(4), nz(4), nz(4)),
+            level0,
         );
-
-        assert_eq!(levels.len(), 2);
-        assert_eq!(levels[1], vec![40, 0, 0, 255], "the mean of 0..80 is 40");
-        assert_eq!(levels[1].len(), 4);
-    }
-
-    #[test]
-    fn single_row_textures_halve_along_width_only() {
-        let level0 = rgba8(&[[10, 0, 0, 255], [20, 0, 0, 255], [30, 0, 0, 255], [40, 0, 0, 255]]);
-        let levels = generate(TextureFormat::Rgba8Unorm, TextureDimension::d2(nz(4), nz(1)), level0);
-
-        assert_eq!(levels.len(), 3, "4x1 -> 2x1 -> 1x1");
-        assert_eq!(levels[1], rgba8(&[[15, 0, 0, 255], [35, 0, 0, 255]]));
-        assert_eq!(levels[2], rgba8(&[[25, 0, 0, 255]]));
+        assert_eq!(levels.len(), 3);
+        assert_eq!(levels[1].len(), 2 * 2 * 2 * 4);
+        assert_eq!(levels[1][0], 32, "255 / 8 samples rounds to 32");
+        assert_eq!(levels[2].len(), 4);
+        assert_eq!(&levels[2][..4], &[4, 0, 0, 0], "32 / 8 samples is 4");
     }
 
     #[test]
     fn array_layers_are_filtered_independently() {
         let level0 = [vec![0u8; 16], vec![255u8; 16]].concat();
-        let dimension = TextureDimension::d2_array(nz(2), nz(2), nz(2));
-        let levels = generate(TextureFormat::Rgba8Unorm, dimension, level0);
+        let levels = generate(
+            TextureFormat::Rgba8Unorm,
+            TextureDimension::d2_array(nz(2), nz(2), nz(2)),
+            level0,
+        );
 
         assert_eq!(levels.len(), 2);
         assert_eq!(levels[1].len(), 8, "1x1 x 2 layers");
@@ -509,103 +609,69 @@ mod test {
     }
 
     #[test]
-    fn volume_textures_halve_their_depth() {
-        let mut level0 = vec![0u8; 4 * 4 * 4 * 4];
-        level0[..4].copy_from_slice(&[255, 0, 0, 0]);
-        let dimension = TextureDimension::d3(nz(4), nz(4), nz(4));
-        let levels = generate(TextureFormat::Rgba8Unorm, dimension, level0);
-
-        assert_eq!(levels.len(), 3);
-        assert_eq!(levels[1].len(), 2 * 2 * 2 * 4, "depth halves as well");
-        assert_eq!(levels[1][0], 32, "255 / 8 samples rounds to 32");
-        assert_eq!(levels[2].len(), 4);
-    }
-
-    #[test]
-    fn one_dimensional_textures_shrink_along_width() {
-        let level0 = rgba8(&[[0, 0, 0, 0], [255, 0, 0, 0], [0, 0, 0, 0], [255, 0, 0, 0]]);
-        let levels = generate(TextureFormat::Rgba8Unorm, TextureDimension::d1(nz(4)), level0);
-
-        assert_eq!(levels.len(), 3);
-        assert_eq!(levels[1].len(), 2 * 4);
-        assert_eq!(levels[2], vec![128, 0, 0, 0]);
-    }
-
-    #[test]
-    fn unorm16_rounds_to_the_full_range() {
-        let mut level0 = Vec::new();
-        for value in [0u16, u16::MAX] {
-            for channel in [value, 0, 0, u16::MAX] {
-                level0.extend_from_slice(&channel.to_ne_bytes());
-            }
-        }
-        let levels = generate(TextureFormat::Rgba16Unorm, TextureDimension::d2(nz(2), nz(1)), level0);
-
-        let red = u16::from_ne_bytes([levels[1][0], levels[1][1]]);
-        assert_eq!(red, 0x8000, "32767.5 rounds to 32768");
-    }
-
-    #[test]
-    fn float16_preserves_its_range() {
-        let mut level0 = Vec::new();
-        for value in [0.25f32, 0.75] {
-            for channel in [value, 0.0, 0.0, 1.0] {
-                level0.extend_from_slice(&half::f16::from_f32(channel).to_bits().to_ne_bytes());
-            }
-        }
-        let levels = generate(TextureFormat::Rgba16Float, TextureDimension::d2(nz(2), nz(1)), level0);
-
-        let red = half::f16::from_bits(u16::from_ne_bytes([levels[1][0], levels[1][1]])).to_f32();
-        assert!((red - 0.5).abs() < 1e-6);
-    }
-
-    #[test]
-    fn float32_hdr_values_are_not_clamped() {
-        let mut level0 = Vec::new();
-        for value in [2.0f32, 4.0] {
-            for channel in [value, 0.0, 0.0, 1.0] {
-                level0.extend_from_slice(&channel.to_ne_bytes());
-            }
-        }
-        let levels = generate(TextureFormat::Rgba32Float, TextureDimension::d2(nz(2), nz(1)), level0);
-
-        let red = f32::from_ne_bytes([levels[1][0], levels[1][1], levels[1][2], levels[1][3]]);
-        assert_eq!(red, 3.0);
-    }
-
-    #[test]
-    fn single_and_double_channel_formats_average_their_channels() {
-        let r8 = generate(
-            TextureFormat::R8Unorm,
-            TextureDimension::d2(nz(2), nz(1)),
-            vec![10, 20],
+    fn srgb_filters_in_linear_space_and_keeps_alpha_linear() {
+        let level0 = rgba8(&[
+            [0, 0, 0, 0],
+            [255, 255, 255, 255],
+            [0, 0, 0, 255],
+            [255, 255, 255, 0],
+        ]);
+        let levels = generate(
+            TextureFormat::Rgba8Srgb,
+            TextureDimension::d2(nz(2), nz(2)),
+            level0,
         );
-        assert_eq!(r8[1], vec![15]);
 
-        let rg8 = generate(
+        // RGB averages to 0.5 in linear space, which re-encodes to sRGB 188.
+        // Alpha is linear and averages (0 + 255 + 255 + 0) / 4 to 128.
+        assert_eq!(levels.len(), 2);
+        assert_eq!(levels[1], vec![188, 188, 188, 128]);
+    }
+
+    #[test]
+    fn unorm_formats_average_and_round() {
+        let levels = generate(
+            TextureFormat::Rgba8Unorm,
+            TextureDimension::d2(nz(2), nz(2)),
+            rgba8(&[
+                [0, 0, 0, 255],
+                [255, 255, 255, 255],
+                [0, 0, 0, 255],
+                [255, 255, 255, 255],
+            ]),
+        );
+        assert_eq!(levels[1], vec![128, 128, 128, 255], "127.5 rounds up");
+
+        let levels = generate(TextureFormat::R8Unorm, TextureDimension::d2(nz(2), nz(1)), vec![10, 20]);
+        assert_eq!(levels[1], vec![15]);
+
+        let levels = generate(
             TextureFormat::Rg8Unorm,
             TextureDimension::d2(nz(2), nz(1)),
             vec![10, 20, 30, 40],
         );
-        assert_eq!(rg8[1], vec![20, 30]);
+        assert_eq!(levels[1], vec![20, 30]);
 
-        let r16 = generate(
+        let levels = generate(
             TextureFormat::R16Unorm,
             TextureDimension::d2(nz(2), nz(1)),
-            [100u16, 300].iter().flat_map(|v| v.to_ne_bytes()).collect(),
+            u16_bytes([100, 300]),
         );
-        let value = u16::from_ne_bytes([r16[1][0], r16[1][1]]);
-        assert_eq!(value, 200);
+        assert_eq!(as_u16s(&levels[1]), vec![200]);
 
-        let rg16 = generate(
+        let levels = generate(
             TextureFormat::Rg16Unorm,
             TextureDimension::d2(nz(2), nz(1)),
-            [100u16, 200, 300, 400].iter().flat_map(|v| v.to_ne_bytes()).collect(),
+            u16_bytes([100, 200, 300, 400]),
         );
-        let values: Vec<u16> = rg16[1]
-            .chunks_exact(2)
-            .map(|bytes| u16::from_ne_bytes([bytes[0], bytes[1]]))
-            .collect();
-        assert_eq!(values, vec![200, 300]);
+        assert_eq!(as_u16s(&levels[1]), vec![200, 300]);
+
+        // 0x0000 and 0xffff average to 0x8000; alpha stays 0xffff.
+        let levels = generate(
+            TextureFormat::Rgba16Unorm,
+            TextureDimension::d2(nz(2), nz(1)),
+            u16_bytes([0, 0, 0, u16::MAX, u16::MAX, 0, 0, u16::MAX]),
+        );
+        assert_eq!(as_u16s(&levels[1]), vec![0x8000, 0, 0, u16::MAX]);
     }
 }

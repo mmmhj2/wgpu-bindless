@@ -142,12 +142,15 @@ pub fn create_texture(
                     mip_size,
                 );
 
-                mip_size.width >>= 1;
-                mip_size.height >>= 1;
+                // Each axis shrinks independently and stops at 1. A short axis
+                // reaching 1 must not become 0 on the next level, or a legal
+                // chain such as 4x2 -> 2x1 -> 1x1 would be rejected below.
+                mip_size.width = (mip_size.width >> 1).max(1);
+                mip_size.height = (mip_size.height >> 1).max(1);
                 // A 2D array does not shrink its layer count across mips; only a
                 // volume texture shrinks its depth.
                 if dimension == wgpu::TextureDimension::D3 {
-                    mip_size.depth_or_array_layers >>= 1;
+                    mip_size.depth_or_array_layers = (mip_size.depth_or_array_layers >> 1).max(1);
                 }
             }
         },
