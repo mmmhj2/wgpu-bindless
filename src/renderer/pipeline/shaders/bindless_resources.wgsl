@@ -7,4 +7,7 @@ var bindless_textures_3d : binding_array<texture_3d<f32>, 64>;
 @group(0) @binding(3)
 var bindless_textures_cube : binding_array<texture_cube<f32>, 64>;
 @group(0) @binding(4)
+var bindless_texture_depth : binding_array<texture_depth_2d, 64>;
+
+@group(0) @binding(5)
 var bindless_samplers : binding_array<sampler, 128>;

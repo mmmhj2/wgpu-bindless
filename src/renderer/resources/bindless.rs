@@ -1,7 +1,7 @@
 use std::{cell::RefCell, collections::HashMap, num::{NonZero, NonZeroU32}};
 
 use crate::{
-    asset::asset_types::texture_asset::{TexelData, TextureAsset, TextureDimension, TextureFormat}, renderer::{resources::{bindless_handles::{SampledTextureHandle, SampledTextureType, SamplerHandle, StorageBufferHandle}, sampler::SamplerDescription}, upload::texture::create_texture}, static_assert, util::slot_table::SlotTable,
+    asset::asset_types::texture_asset::{TexelData, TextureAsset, TextureDimension, TextureFormat}, renderer::{resources::{bindless_handles::{SampledTextureHandle, SampledTextureType, SamplerHandle, ShadowmapTextureHandle, StorageBufferHandle}, sampler::SamplerDescription}, upload::texture::create_texture}, static_assert, util::slot_table::SlotTable,
 };
 
 /// Bindless sampled-texture and sampler array capacities.
@@ -9,22 +9,26 @@ pub const MAX_2D_TEXTURE_SLOTS: usize = 512;
 pub const MAX_2D_ARRAY_TEXTURE_SLOTS: usize = 64;
 pub const MAX_3D_TEXTURE_SLOTS: usize = 64;
 pub const MAX_CUBE_TEXTURE_SLOTS: usize = 64;
+pub const MAX_DEPTH_TEXTURE_SLOTS: usize = 64;
 pub const MAX_TOTAL_TEXTURE_SLOTS: usize = MAX_2D_TEXTURE_SLOTS
     + MAX_2D_ARRAY_TEXTURE_SLOTS
     + MAX_3D_TEXTURE_SLOTS
-    + MAX_CUBE_TEXTURE_SLOTS;
+    + MAX_CUBE_TEXTURE_SLOTS
+    + MAX_DEPTH_TEXTURE_SLOTS;
 pub const MAX_SAMPLER_SLOTS: usize = 128;
 
 const TEXTURE_2D_BITFIELD_WORDS: usize = MAX_2D_TEXTURE_SLOTS / 64;
 const TEXTURE_2D_ARRAY_BITFIELD_WORDS: usize = MAX_2D_ARRAY_TEXTURE_SLOTS / 64;
 const TEXTURE_3D_BITFIELD_WORDS: usize = MAX_3D_TEXTURE_SLOTS / 64;
 const TEXTURE_CUBE_BITFIELD_WORDS: usize = MAX_CUBE_TEXTURE_SLOTS / 64;
+const TEXTURE_DEPTH_BITFIELD_WORDS: usize = MAX_DEPTH_TEXTURE_SLOTS / 64;
 const SAMPLER_BITFIELD_WORDS: usize = MAX_SAMPLER_SLOTS / 64;
 
 static_assert!(MAX_2D_TEXTURE_SLOTS.is_multiple_of(64),
     MAX_2D_ARRAY_TEXTURE_SLOTS.is_multiple_of(64),
     MAX_3D_TEXTURE_SLOTS.is_multiple_of(64),
     MAX_CUBE_TEXTURE_SLOTS.is_multiple_of(64),
+    MAX_DEPTH_TEXTURE_SLOTS.is_multiple_of(64),
     MAX_SAMPLER_SLOTS.is_multiple_of(64)
 );
 
@@ -38,8 +42,10 @@ pub enum BindlessError {
 
 /// Owns the read-only sampled textures and samplers exposed to shaders.
 ///
-/// Render targets must not be inserted here. Use the post-processing
-/// framebuffers (or another pass-owned target) for anything that is written to.
+/// Render targets *except shadowmaps* **must not** be inserted here.
+/// 
+/// Use the post-processing framebuffers (or another pass-owned target) for
+/// anything that is written to.
 pub struct BindlessResources {
     textures_2d: SlotTable<wgpu::TextureView, TEXTURE_2D_BITFIELD_WORDS>,
     textures_2d_array: SlotTable<wgpu::TextureView, TEXTURE_2D_ARRAY_BITFIELD_WORDS>,
@@ -66,7 +72,7 @@ pub struct BindlessResources {
 }
 
 impl BindlessResources {
-    pub const BGL_BINDLESS: [wgpu::BindGroupLayoutEntry; 5] = [
+    pub const BGL_BINDLESS: [wgpu::BindGroupLayoutEntry; 6] = [
         wgpu::BindGroupLayoutEntry {
             binding: 0,
             visibility: wgpu::ShaderStages::all(),
@@ -109,6 +115,16 @@ impl BindlessResources {
         },
         wgpu::BindGroupLayoutEntry {
             binding: 4,
+            visibility: wgpu::ShaderStages::all(),
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: Some(NonZeroU32::new(MAX_DEPTH_TEXTURE_SLOTS as u32).unwrap()),
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 5,
             visibility: wgpu::ShaderStages::all(),
             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: Some(NonZeroU32::new(MAX_SAMPLER_SLOTS as u32).unwrap()),
@@ -342,6 +358,29 @@ impl BindlessResources {
         }
     }
 
+    /// Registers a 2D depth texture.
+    /// 
+    /// WGPU forbids using a texture as render targets and sampled textures at
+    /// the same time. Therefore shadow map passes **must not** use the bindless
+    /// bind group.
+    /// 
+    /// WGPU only supports binding depth texture as unfilterable texture,
+    /// and unfilterable textures must be bound separately from filterable
+    /// texture. Therefore depth textures must be handled separately.
+    /// 
+    /// If more unfilterable 2D textures are needed, we can convert this enum
+    /// to `D2Unfilterable`.
+    pub fn register_shadowmap(&mut self, texture: wgpu::Texture) -> Result<ShadowmapTextureHandle, BindlessError> {
+        assert!(texture.usage().contains(wgpu::TextureUsages::RENDER_ATTACHMENT & wgpu::TextureUsages::TEXTURE_BINDING));
+        assert!(texture.format().has_depth_aspect());
+
+        todo!()
+    }
+
+    pub fn free_shadowmap(&mut self, handle: ShadowmapTextureHandle) {
+        todo!()
+    }
+
     pub fn create_sampler(
         &mut self,
         device: &wgpu::Device,
@@ -474,6 +513,10 @@ impl BindlessResources {
             },
             wgpu::BindGroupEntry {
                 binding: 4,
+                resource: wgpu::BindingResource::TextureViewArray(&[])
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
                 resource: wgpu::BindingResource::SamplerArray(&samplers),
             },
         ];

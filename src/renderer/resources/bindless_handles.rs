@@ -25,6 +25,10 @@ impl From<SampledTextureType> for wgpu::TextureViewDimension {
 impl TryFrom<TextureDimension> for SampledTextureType {
     type Error = ();
 
+    /// Converts [`TextureDimension`] from *assets* to [`SampledTextureType`].
+    /// 
+    /// **Note:** handles texture assets only. For render targets you might
+    /// want to do the conversion yourself.
     fn try_from(v: TextureDimension) -> Result<Self, Self::Error> {
         match v {
             TextureDimension::D1 { .. } => Err(()),
@@ -133,6 +137,21 @@ impl SampledTextureHandle {
     /// The binding array this handle belongs to.
     pub fn view_type(self) -> SampledTextureType { self.view_type }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ShadowmapTextureHandle {
+    index: usize
+}
+
+impl ShadowmapTextureHandle {
+    pub(crate) fn new(index: usize) -> Self {
+        Self { index }
+    }
+
+    /// Slot index within the table of [`Self::view_type`].
+    pub fn index(self) -> usize { self.index }
+}
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SamplerHandle(u32);
