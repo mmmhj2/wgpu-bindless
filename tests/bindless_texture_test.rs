@@ -24,6 +24,7 @@ mod test {
                 camera::CameraManager,
                 lighting::LightingManager,
                 mesh_layout::MeshLayout,
+                shadow::ShadowManager,
             },
             scene::skybox::SkyboxManager,
             upload::{create_texture, UploadContext, UploadError},
@@ -288,7 +289,8 @@ mod test {
         let bindless_bgl = bindless.get_bind_group_layout().clone();
 
         let camera = CameraManager::new(device);
-        let lighting = LightingManager::new(device);
+        let shadow = ShadowManager::new(device, &mut bindless, None);
+        let lighting = LightingManager::new(device, &shadow);
         let mesh_layout = MeshLayout::new(device);
 
         let cube_color = [64u8, 128, 192, 255];
@@ -317,6 +319,7 @@ mod test {
                 camera: camera.get_bind_group_layout(),
                 lighting: lighting.get_bind_group_layout(),
                 mesh: mesh_layout.get_bind_group_layout(),
+                shadow_pass: shadow.pass_bind_group_layout(),
             },
             color_format,
             depth_format,

@@ -3,6 +3,8 @@ use std::{cell::Cell, default, num::NonZero};
 use bytemuck::Zeroable;
 use nalgebra::{Point3, Vector3};
 
+use crate::renderer::resources::shadow::{ShadowAssignments, ShadowManager, SHADOW_UNIFORM_SIZE};
+
 /// Maximum number of lights that can be uploaded to the GPU at once.
 pub const MAX_LIGHTS: usize = 64;
 
@@ -125,12 +127,13 @@ impl Light {
     /// Intensity is baked into the colour (i.e. the stored value is the emitted
     /// radiance), and the spot cone angles are pre-converted into cosines so the
     /// shader does not have to evaluate them per fragment.
-    pub(crate) fn to_gpu(&self) -> GpuLight {
+    pub(crate) fn to_gpu(&self, shadow_index: Option<usize>) -> GpuLight {
         let radiance = [
             self.color[0] * self.intensity,
             self.color[1] * self.intensity,
             self.color[2] * self.intensity,
         ];
+        let shadow_index = shadow_index.map_or(-1.0, |index| index as f32);
         let (cos_inner, cos_outer) = match &self.light {
             LightKindEnum::Spot(s) => (
                 s.cutoff.inner_cone.cos(),
@@ -149,13 +152,13 @@ impl Light {
                     p.cutoff.as_ref().map_or(0.0, |c| c.range)
                 ],
                 direction: [0.0; 4],
-                cones: [cos_inner, cos_outer, 0.0, 0.0]
+                cones: [cos_inner, cos_outer, shadow_index, 0.0]
             },
             LightKindEnum::Directional(d) => GpuLight {
                 color_kind: [radiance[0], radiance[1], radiance[2], self.light.index() as f32],
                 position_range: [0.0; 4],
                 direction: [d.direction.x, d.direction.y, d.direction.z, 0.0],
-                cones: [cos_inner, cos_outer, 0.0, 0.0]
+                cones: [cos_inner, cos_outer, shadow_index, 0.0]
             },
             LightKindEnum::Spot(s) => GpuLight {
                 color_kind: [radiance[0], radiance[1], radiance[2], self.light.index() as f32],
@@ -166,7 +169,7 @@ impl Light {
                     s.cutoff.range
                 ],
                 direction: [s.direction.x, s.direction.y, s.direction.z, 0.0],
-                cones: [cos_inner, cos_outer, 0.0, 0.0]
+                cones: [cos_inner, cos_outer, shadow_index, 0.0]
             },
         }
     }
@@ -194,7 +197,8 @@ pub(crate) struct GpuLight {
     /// `xyz` = world-space direction; `a` reserved.
     pub direction: [f32; 4],
     /// `x` = cosine of the inner cone angle; `y` = cosine of the outer cone angle;
-    /// `zw` reserved for the future shadow-map parameters.
+    /// `z` = shadow-map slot (`0..4`) or `-1` when the light casts no shadow;
+    /// `w` reserved.
     pub cones: [f32; 4],
 }
 
@@ -237,7 +241,7 @@ pub struct LightingManager {
 }
 
 impl LightingManager {
-    const BGL_LIGHTING: [wgpu::BindGroupLayoutEntry; 1] = [
+    const BGL_LIGHTING: [wgpu::BindGroupLayoutEntry; 2] = [
         wgpu::BindGroupLayoutEntry {
             binding: 0,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -248,6 +252,16 @@ impl LightingManager {
             },
             count: None,
         },
+        wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: NonZero::new(SHADOW_UNIFORM_SIZE as u64),
+            },
+            count: None,
+        },
     ];
 
     const BGLD_LIGHTING: wgpu::BindGroupLayoutDescriptor<'static> = wgpu::BindGroupLayoutDescriptor {
@@ -255,7 +269,12 @@ impl LightingManager {
         entries: &Self::BGL_LIGHTING,
     };
 
-    pub fn new(device: &wgpu::Device) -> Self {
+    /// Create the lighting manager.
+    ///
+    /// The shadow uniform (`group 2, binding 1`) is the same buffer the shadow
+    /// passes read, so the manager keeps a bind group over
+    /// [`ShadowManager::uniform_buffer`].
+    pub fn new(device: &wgpu::Device, shadow: &ShadowManager) -> Self {
         let bind_group_layout = device.create_bind_group_layout(&Self::BGLD_LIGHTING);
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Lighting uniform buffer"),
@@ -266,10 +285,16 @@ impl LightingManager {
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Lighting bind group"),
             layout: &bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: shadow.uniform_buffer().as_entire_binding(),
+                },
+            ],
         });
 
         Self {
@@ -300,6 +325,21 @@ impl LightingManager {
     ///
     /// Panics if more than [`MAX_LIGHTS`] lights are supplied.
     pub fn upload_lights(&self, queue: &wgpu::Queue, lights: &[Light]) {
+        self.upload_lights_with_shadows(queue, lights, &ShadowAssignments::disabled());
+    }
+
+    /// Upload lights with shadow indices taken from `assignments`.
+    ///
+    /// `assignments` must come from the same frame and the same light order as
+    /// the shadow uniform upload; otherwise `GpuLight::cones.z` and the shadow
+    /// data would disagree. Callers that do not render shadow passes keep using
+    /// [`Self::upload_lights`], which is exactly this with a disabled assignment.
+    pub fn upload_lights_with_shadows(
+        &self,
+        queue: &wgpu::Queue,
+        lights: &[Light],
+        assignments: &ShadowAssignments,
+    ) {
         assert!(
             lights.len() <= MAX_LIGHTS,
             "too many lights: {} supplied, at most {} supported",
@@ -312,8 +352,8 @@ impl LightingManager {
             light_count: lights.len() as u32,
             lights: [GpuLight::zeroed(); MAX_LIGHTS],
         };
-        for (slot, light) in uniform.lights.iter_mut().zip(lights) {
-            *slot = light.to_gpu();
+        for (index, (slot, light)) in uniform.lights.iter_mut().zip(lights).enumerate() {
+            *slot = light.to_gpu(assignments.shadow_index(index));
         }
 
         if self.last_uploaded.get() == Some(uniform) {
@@ -338,7 +378,7 @@ mod test {
     #[test]
     fn directional_light_bakes_intensity_into_radiance() {
         let light = Light::directional(Vector3::new(0.0, -1.0, 0.0), [0.5, 0.25, 0.125], 4.0);
-        let gpu = light.to_gpu();
+        let gpu = light.to_gpu(None);
 
         assert_eq!(gpu.color_kind, [2.0, 1.0, 0.5, 0.0]);
         assert_eq!(gpu.direction, [0.0, -1.0, 0.0, 0.0]);
@@ -356,11 +396,30 @@ mod test {
             0.0,
             std::f32::consts::FRAC_PI_2,
         );
-        let gpu = light.to_gpu();
+        let gpu = light.to_gpu(None);
 
         assert_eq!(gpu.color_kind[3], 2.0);
         assert_eq!(gpu.position_range, [1.0, 2.0, 3.0, 10.0]);
         assert_eq!(gpu.cones[0], 1.0);
         assert!(gpu.cones[1].abs() < 1e-6);
+        assert_eq!(gpu.cones[2], -1.0);
+    }
+
+    #[test]
+    fn shadow_index_is_stored_in_cones_z() {
+        let light = Light::spot(
+            Point3::new(1.0, 2.0, 3.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            [1.0, 1.0, 1.0],
+            1.0,
+            10.0,
+            0.0,
+            0.5,
+        );
+        for index in 0..4 {
+            let gpu = light.to_gpu(Some(index));
+            assert_eq!(gpu.cones[2], index as f32);
+            assert_eq!(std::mem::size_of_val(&gpu), 64);
+        }
     }
 }

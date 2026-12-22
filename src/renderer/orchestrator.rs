@@ -11,7 +11,7 @@ use crate::{
             frame_context::{Backbuffers, FrameContext},
             gpu_context::GpuContext,
             surface_context::SurfaceContext,
-        }, pipeline::{
+        }, drawable::draw_list::DrawList, pipeline::{
             compute_library::ComputePipelineLibrary,
             library::{PipelineLibrary, SceneBindGroupLayouts},
         }, postfx::{
@@ -21,9 +21,10 @@ use crate::{
             bindless::BindlessResources,
             camera::CameraManager,
             gpu_asset_store::{GpuAssetStore, PrepareError, PreparedScene, SceneUploadContext},
-            lighting::LightingManager,
+            lighting::{Light, LightingManager},
             mesh_layout::MeshLayout,
             scene_plan::ScenePlanner,
+            shadow::{ShadowAssignments, ShadowConfig, ShadowManager},
         }, scene::{context::SceneContext, graph::SceneGraph}, upload::context::UploadContext,
     },
 };
@@ -40,6 +41,9 @@ pub struct RendererConfig {
     pub scene_format: Option<wgpu::TextureFormat>,
     /// Allocate an HDR target and enable the post-processing stack.
     pub enable_postfx: bool,
+    /// Shadow-map configuration. `None` (the default) allocates no shadow map
+    /// and makes [`Frame::render_shadow_passes`] a no-op.
+    pub shadow: Option<ShadowConfig>,
 }
 
 impl Default for RendererConfig {
@@ -48,7 +52,8 @@ impl Default for RendererConfig {
             request_srgb_surface: true,
             depth_format: wgpu::TextureFormat::Depth32Float,
             scene_format: None,
-            enable_postfx: false
+            enable_postfx: false,
+            shadow: None,
         }
     }
 }
@@ -64,6 +69,7 @@ pub struct RenderOrchestrator {
     surface: SurfaceContext<'static>,
     backbuffers: Backbuffers,
     bindless: BindlessResources,
+    shadow: ShadowManager,
     camera: CameraManager,
     lighting: LightingManager,
     mesh_layout: MeshLayout,
@@ -104,9 +110,10 @@ impl RenderOrchestrator {
             }
         );
 
-        let bindless = BindlessResources::new(gpu.device(), gpu.queue());
+        let mut bindless = BindlessResources::new(gpu.device(), gpu.queue());
+        let shadow = ShadowManager::new(gpu.device(), &mut bindless, config.shadow.clone());
         let camera = CameraManager::new(gpu.device());
-        let lighting = LightingManager::new(gpu.device());
+        let lighting = LightingManager::new(gpu.device(), &shadow);
         let mesh_layout = MeshLayout::new(gpu.device());
         let pipelines = PipelineLibrary::build_default(
             gpu.device(),
@@ -115,6 +122,7 @@ impl RenderOrchestrator {
                 camera: camera.get_bind_group_layout(),
                 lighting: lighting.get_bind_group_layout(),
                 mesh: mesh_layout.get_bind_group_layout(),
+                shadow_pass: shadow.pass_bind_group_layout(),
             },
             scene_format,
             config.depth_format,
@@ -130,6 +138,7 @@ impl RenderOrchestrator {
             surface,
             backbuffers,
             bindless,
+            shadow,
             camera,
             lighting,
             mesh_layout,
@@ -150,6 +159,8 @@ impl RenderOrchestrator {
     pub fn gpu(&self) -> &GpuContext { &self.gpu }
 
     pub fn bindless(&self) -> &BindlessResources { &self.bindless }
+    pub fn shadow(&self) -> &ShadowManager { &self.shadow }
+    pub fn shadow_mut(&mut self) -> &mut ShadowManager { &mut self.shadow }
     pub fn camera(&self) -> &CameraManager { &self.camera }
     pub fn camera_mut(&mut self) -> &mut CameraManager { &mut self.camera }
     pub fn lighting(&self) -> &LightingManager { &self.lighting }
@@ -285,6 +296,7 @@ impl RenderOrchestrator {
         Some(Frame {
             gpu: &self.gpu,
             bindless: &mut self.bindless,
+            shadow: &mut self.shadow,
             camera: &mut self.camera,
             lighting: &mut self.lighting,
             mesh_layout: &self.mesh_layout,
@@ -320,6 +332,7 @@ impl RenderOrchestrator {
 pub struct Frame<'a> {
     gpu: &'a GpuContext,
     bindless: &'a mut BindlessResources,
+    shadow: &'a mut ShadowManager,
     camera: &'a mut CameraManager,
     lighting: &'a mut LightingManager,
     mesh_layout: &'a MeshLayout,
@@ -358,6 +371,8 @@ impl<'a> Frame<'a> {
 
     /// Read-only bindless resources, for passes that need the bind group.
     pub fn bindless(&self) -> &BindlessResources { self.bindless }
+    /// Shadow-map subsystem for this frame.
+    pub fn shadow(&self) -> &ShadowManager { self.shadow }
 
     pub fn encoder(&mut self) -> &mut wgpu::CommandEncoder {
         self.encoder
@@ -378,6 +393,62 @@ impl<'a> Frame<'a> {
 
     pub fn depth_view(&self) -> &wgpu::TextureView {
         self.frame.get_depth_view()
+    }
+
+    /// Record the depth-only shadow passes for the active shadow casters.
+    ///
+    /// This rewrites the shared shadow uniform from `lights`, then records one
+    /// depth-only pass per active spot light into that light's own shadow map.
+    ///
+    /// The returned assignment token must be handed to
+    /// [`crate::renderer::resources::lighting::LightingManager::upload_lights_with_shadows`]
+    /// when recording the scene pass with the same light order, and the scene
+    /// pass has to be recorded after this call. With shadow disabled or no
+    /// valid spot light this records nothing and returns the disabled token.
+    ///
+    /// The caller must have run `draw_list.ensure_bound(...)` and
+    /// `draw_list.ensure_pipelines(..., PipelineKey::Shadow)`. With a deformable
+    /// caster this also has to run after the deformation compute pass so the
+    /// shadow caster reads the deformed vertex buffers.
+    pub fn render_shadow_passes(
+        &mut self,
+        draw_list: &DrawList,
+        lights: &[Light],
+    ) -> ShadowAssignments {
+        let shadow = &self.shadow;
+        let assignments = shadow.update_lights(self.gpu.queue(), lights);
+        let encoder = self
+            .encoder
+            .as_mut()
+            .expect("frame has already been finished");
+
+        for (shadow_index, _light_index) in assignments.active() {
+            let Some(depth_view) = shadow.map_depth_view(shadow_index) else {
+                continue;
+            };
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Shadow Render Pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+
+            render_pass.set_bind_group(0, shadow.pass_bind_group(), &[]);
+            let shadow_index = shadow_index as u32;
+            render_pass.set_immediates(0, bytemuck::bytes_of(&shadow_index));
+            draw_list.draw_shadow_pass(&mut render_pass);
+        }
+
+        assignments
     }
 
     /// Record the main scene render pass.

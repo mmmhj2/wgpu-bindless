@@ -7,6 +7,7 @@ pub mod mesh_layout;
 pub mod rig_resolution;
 pub mod sampler;
 pub mod scene_plan;
+pub mod shadow;
 
 #[cfg(test)]
 mod plan_fixture;
