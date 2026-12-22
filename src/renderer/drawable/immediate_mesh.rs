@@ -227,7 +227,7 @@ impl DrawableMesh for ImmediateMesh {
 
 impl ImmediateDrawableMesh for ImmediateMeshBuilder {
     fn get_model_matrix(&self) -> &[[f32; 4]; 4] {
-        // Wanted to use cgmath::Matrix4::identity() but failed.
+        // Wanted to use nalgebra::Matrix4::identity() but it is not const.
         &[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
     }
 }

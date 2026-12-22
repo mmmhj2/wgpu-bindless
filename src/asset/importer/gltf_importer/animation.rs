@@ -12,7 +12,8 @@
 
 use std::num::NonZero;
 
-use cgmath::{InnerSpace, Matrix4, Quaternion, SquareMatrix, Vector3};
+use nalgebra::{Matrix4, Quaternion, Vector3};
+use nalgebra_glm as glm;
 
 use crate::asset::asset_types::{
     animation_asset::{BakedTrack, baked_texture_height, joint_texture_width, weight_texture_width},
@@ -102,9 +103,9 @@ impl NodeTransform {
     }
 
     fn to_matrix(self) -> Matrix4<f32> {
-        Matrix4::from_translation(self.translation)
-            * Matrix4::from(self.rotation)
-            * Matrix4::from_nonuniform_scale(self.scale.x, self.scale.y, self.scale.z)
+        glm::translation(&self.translation)
+            * glm::quat_to_mat4(&self.rotation)
+            * glm::scaling(&self.scale)
     }
 }
 
@@ -196,11 +197,11 @@ fn segment(times: &[f32], time: f32) -> (usize, usize, f32) {
 
 /// Shortest-path spherical interpolation between two rotations.
 /// 
-/// We can use cgmath slerp, but it seems to be buggy:
-/// https://github.com/rustgd/cgmath/issues/300
+/// The explicit sign flip and the nearly-identical fallback are kept from the
+/// original implementation so the baked output does not change.
 fn slerp(a: Quaternion<f32>, b: Quaternion<f32>, amount: f32) -> Quaternion<f32> {
     let mut b = b;
-    let mut dot = a.dot(b);
+    let mut dot = a.dot(&b);
     if dot < 0.0 {
         b = -b;
         dot = -dot;
@@ -250,7 +251,7 @@ fn world_matrix(
         chain.push(current);
         match parents[current] {
             Some(parent) => current = parent,
-            None => break Matrix4::from_scale(1.0),
+            None => break Matrix4::identity(),
         }
     };
 
@@ -371,7 +372,7 @@ pub(super) fn bake_joint_track(
     let mesh_world = world_matrix(mesh_node_index, &rest_locals, &parents, &mut cache);
 
     // this inverse matrix is needed in case the root of the mesh is not identical to the origin.
-    let inverse_mesh_world = mesh_world.invert().ok_or(GltfImportError::NonInvertibleMeshTransform)?;
+    let inverse_mesh_world = mesh_world.try_inverse().ok_or(GltfImportError::NonInvertibleMeshTransform)?;
 
     let frame_count = frame_count_for(duration, fps, MAX_FRAMES);
 
@@ -617,7 +618,7 @@ mod test {
     /// Rotation of `degrees` about +Z.
     fn rotation_z(degrees: f32) -> Quaternion<f32> {
         let half = (degrees * 0.5).to_radians();
-        Quaternion::from_sv(half.cos(), Vector3::unit_z() * half.sin())
+        glm::quat_angle_axis(half, &glm::vec3(0.0, 0.0, 1.0))
     }
 
     #[test]
@@ -626,23 +627,23 @@ mod test {
         let half = rotation_z(90.0);
         let middle = slerp(identity, half, 0.5);
         let expected = rotation_z(45.0);
-        assert!((middle.dot(expected).abs() - 1.0).abs() < 1e-5, "got {middle:?}, expected {expected:?}");
+        assert!((middle.dot(&expected).abs() - 1.0).abs() < 1e-5, "got {middle:?}, expected {expected:?}");
     }
 
     #[test]
     fn rest_pose_bakes_to_identity_matrices() {
         // A two-joint chain whose mesh node sits at the origin, so the rest pose
         // must produce identity skinning matrices.
-        let root = Matrix4::from_translation(Vector3::new(1.0, 0.0, 0.0))
-            * Matrix4::from_angle_z(cgmath::Deg(30.0));
-        let child = Matrix4::from_translation(Vector3::new(0.0, 2.0, 0.0));
+        let root = glm::translation(&Vector3::new(1.0, 0.0, 0.0))
+            * glm::rotate_z(&Matrix4::identity(), 30f32.to_radians());
+        let child = glm::translation(&Vector3::new(0.0, 2.0, 0.0));
         let locals = vec![root, child];
         let parents = vec![None, Some(0)];
 
         let child_world = root * child;
         let inverse_bind_matrices = [
-            *AsRef::<[[f32; 4]; 4]>::as_ref(&root.invert().unwrap()),
-            *AsRef::<[[f32; 4]; 4]>::as_ref(&child_world.invert().unwrap()),
+            *AsRef::<[[f32; 4]; 4]>::as_ref(&root.try_inverse().unwrap()),
+            *AsRef::<[[f32; 4]; 4]>::as_ref(&child_world.try_inverse().unwrap()),
         ];
 
         let matrices = bake_frame(
@@ -650,7 +651,7 @@ mod test {
             &parents,
             &[0, 1],
             &inverse_bind_matrices,
-            &Matrix4::from_scale(1.0),
+            &Matrix4::identity(),
         );
 
         assert_identity(&matrices[0]);
@@ -661,21 +662,21 @@ mod test {
     fn mesh_world_is_removed_from_the_result() {
         // Same rest pose, but the mesh node sits at a non-trivial transform:
         // every joint matrix becomes the inverse of that transform.
-        let mesh_world = Matrix4::from_translation(Vector3::new(3.0, -1.0, 2.0));
-        let joint_world = Matrix4::from_translation(Vector3::new(1.0, 0.0, 0.0));
+        let mesh_world = glm::translation(&Vector3::new(3.0, -1.0, 2.0));
+        let joint_world = glm::translation(&Vector3::new(1.0, 0.0, 0.0));
         let locals = vec![joint_world];
         let parents = vec![None];
-        let inverse_bind_matrices = [*AsRef::<[[f32; 4]; 4]>::as_ref(&joint_world.invert().unwrap())];
+        let inverse_bind_matrices = [*AsRef::<[[f32; 4]; 4]>::as_ref(&joint_world.try_inverse().unwrap())];
 
         let matrices = bake_frame(
             &locals,
             &parents,
             &[0],
             &inverse_bind_matrices,
-            &mesh_world.invert().unwrap(),
+            &mesh_world.try_inverse().unwrap(),
         );
 
-        let expected = *AsRef::<[[f32; 4]; 4]>::as_ref(&mesh_world.invert().unwrap());
+        let expected = *AsRef::<[[f32; 4]; 4]>::as_ref(&mesh_world.try_inverse().unwrap());
         for column in 0..4 {
             for row in 0..4 {
                 assert!(

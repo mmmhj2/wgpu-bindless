@@ -48,7 +48,7 @@ pub struct StaticMeshBatch {
 impl StaticMeshBatch {
     /// Create a batch from an already-uploaded mesh and explicit world matrices.
     ///
-    /// Matrices are column-major, matching both `cgmath` and WGSL. They must
+    /// Matrices are column-major, matching both `nalgebra` and WGSL. They must
     /// not be empty. 
     /// 
     /// TODO: figure out how to handle alpha-blended instances, which must use a

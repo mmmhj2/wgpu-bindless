@@ -3,6 +3,8 @@
 
 use std::{path::Path, sync::Arc, time::Instant};
 
+use nalgebra::{Point3, Vector3};
+
 use rust_renderer::{
     app::DefaultAppHandler,
     asset::{
@@ -72,13 +74,13 @@ impl RendererState for State {
         );
 
         orchestrator.lighting_mut().set_ambient([0.05, 0.05, 0.05]);
-        let light = Light::directional(cgmath::vec3(1.0, -1.0, 1.0), [1.0, 1.0, 1.0], 3.0);
+        let light = Light::directional(Vector3::new(1.0, -1.0, 1.0), [1.0, 1.0, 1.0], 3.0);
 
         // The sample cube is roughly two units wide and centered near the
         // origin.
         let camera = CameraPerspectiveBuilder::new()
-            .set_origin(cgmath::point3(3.0, 2.0, 4.0))
-            .set_target(cgmath::point3(0.0, 0.0, 0.0))
+            .set_origin(Point3::new(3.0, 2.0, 4.0))
+            .set_target(Point3::new(0.0, 0.0, 0.0))
             .build();
 
         Self {

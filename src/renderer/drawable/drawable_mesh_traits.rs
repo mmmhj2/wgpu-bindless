@@ -60,7 +60,7 @@ pub(crate) fn ensure_binding_plan(
 pub trait DrawableMesh : Mesh {
     /// Get the bind group that contains the storage buffer for model matrices.
     /// 
-    /// Note that both cgmath and WGSL uses *column-major* matrices.
+    /// Note that both nalgebra and WGSL use *column-major* matrices.
     /// While Rust has enforces row-major order, so long as you don't manipulate
     /// the matrix directly with Rust array, it will be fine.
     fn get_model_matrix_bind_group(&self) -> &wgpu::BindGroup;

@@ -1,5 +1,3 @@
-use cgmath::num_traits::Euclid;
-
 pub(crate) const LIC_BIT_PER_DWORD: usize = 64;
 
 /// A lowest integer cache using the same idea as Linux file descriptor allocation.
@@ -34,7 +32,7 @@ impl <const CAPACITY: usize> LowestIntegerCache<CAPACITY> {
     /// Returns `false` for out-of-capacity indices.
     pub fn is_allocated(&self, x: usize) -> bool {
         if x >= self.capacity() { return false; }
-        let (q, r) = x.div_rem_euclid(&LIC_BIT_PER_DWORD);
+        let (q, r) = (x.div_euclid(LIC_BIT_PER_DWORD), x.rem_euclid(LIC_BIT_PER_DWORD));
         self.bitfield[q] & (1 << r) != 0
     }
 
@@ -67,7 +65,7 @@ impl <const CAPACITY: usize> LowestIntegerCache<CAPACITY> {
         
         if ret < LIC_BIT_PER_DWORD * self.bitfield.len() {
             self.watermark = ret + 1;
-            let (q, r) = ret.div_rem_euclid(&LIC_BIT_PER_DWORD);
+            let (q, r) = (ret.div_euclid(LIC_BIT_PER_DWORD), ret.rem_euclid(LIC_BIT_PER_DWORD));
             self.bitfield[q] |= 1 << r;
 
             Some(ret)
@@ -82,7 +80,7 @@ impl <const CAPACITY: usize> LowestIntegerCache<CAPACITY> {
         assert!(x < CAPACITY * LIC_BIT_PER_DWORD);
 
         self.watermark = std::cmp::min(x, self.watermark);
-        let (q, r) = x.div_rem_euclid(&LIC_BIT_PER_DWORD);
+        let (q, r) = (x.div_euclid(LIC_BIT_PER_DWORD), x.rem_euclid(LIC_BIT_PER_DWORD));
         self.bitfield[q] &= !(1 << r);
     }
 }

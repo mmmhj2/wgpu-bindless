@@ -8,7 +8,7 @@ pub struct SkinJoint {
     /// Local rest pose matrices and the hierarchy can be found in the scene
     /// node.
     pub scene_node: usize,
-    /// Inverse bind matrix in column-major (as in cgmath or OpenGL).
+    /// Inverse bind matrix in column-major (as in nalgebra or OpenGL).
     /// 
     /// Inverse bind matrix is actually the inverse of the rest post matrix in
     /// the global space. This is used to help translate vertex coordinates into
