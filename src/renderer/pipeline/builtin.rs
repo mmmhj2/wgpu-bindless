@@ -7,6 +7,7 @@ use crate::renderer::pipeline::{
 
 const DEFAULT_SHADER: &str = include_str!("shaders/default_shaders.wgsl");
 const COOK_TORRANCE_SHADER: &str = include_str!("shaders/cook_torrance.wgsl");
+const SHADOW_DEPTH_SHADER: &str = include_str!("shaders/shadow_depth.wgsl");
 
 fn create_forward_pipeline(
     device: &wgpu::Device,
@@ -113,5 +114,54 @@ impl PipelineRecipe for CookTorranceRecipe {
             "cook torrance pipeline",
             COOK_TORRANCE_SHADER,
         )
+    }
+}
+
+/// The depth-only shadow pass.
+pub(crate) struct ShadowRecipe;
+
+impl PipelineRecipe for ShadowRecipe {
+    fn key(&self) -> PipelineKey { PipelineKey::Shadow }
+    fn layout_key(&self) -> PipelineLayoutKey { PipelineLayoutKey::Shadow }
+
+    fn vertex_input(&self) -> VertexInputDescriptor {
+        VertexInputDescriptor::EMPTY.with(VertexAttribute::Position, 0)
+    }
+
+    fn create(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+        _color_format: wgpu::TextureFormat,
+        depth_format: wgpu::TextureFormat,
+        vertex_layout: &[wgpu::VertexBufferLayout<'_>],
+    ) -> RasterizerPipeline {
+        let shader_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("shadow depth pipeline"),
+            source: wgpu::ShaderSource::Wgsl(SHADOW_DEPTH_SHADER.into()),
+        });
+
+        let descriptor = RasterizerPipelineDescriptorBuilder::new(wgpu::VertexState {
+            module: &shader_module,
+            entry_point: Some("vs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: vertex_layout,
+        })
+        .set_fragment_state(wgpu::FragmentState {
+            module: &shader_module,
+            entry_point: Some("fs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[],
+        })
+        .set_depth_stencil_state(wgpu::DepthStencilState {
+            format: depth_format,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        })
+        .build();
+
+        RasterizerPipeline::new(device, descriptor, Some(layout))
     }
 }

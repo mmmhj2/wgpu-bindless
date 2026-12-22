@@ -51,6 +51,7 @@ pub struct BindlessResources {
     textures_2d_array: SlotTable<wgpu::TextureView, TEXTURE_2D_ARRAY_BITFIELD_WORDS>,
     textures_3d: SlotTable<wgpu::TextureView, TEXTURE_3D_BITFIELD_WORDS>,
     textures_cube: SlotTable<wgpu::TextureView, TEXTURE_CUBE_BITFIELD_WORDS>,
+    textures_depth_2d: SlotTable<wgpu::TextureView, TEXTURE_DEPTH_BITFIELD_WORDS>,
     samplers: SlotTable<wgpu::Sampler, SAMPLER_BITFIELD_WORDS>,
     sampler_by_desc: HashMap<SamplerDescription, SamplerHandle>,
 
@@ -60,6 +61,7 @@ pub struct BindlessResources {
     default_2d_array_texture: SampledTextureHandle,
     default_3d_texture: SampledTextureHandle,
     default_cube_texture: SampledTextureHandle,
+    default_depth_texture: ShadowmapTextureHandle,
     default_sampler: SamplerHandle,
 
     bind_group_layout: wgpu::BindGroupLayout,
@@ -165,6 +167,7 @@ impl BindlessResources {
             textures_2d_array: SlotTable::new(),
             textures_3d: SlotTable::new(),
             textures_cube: SlotTable::new(),
+            textures_depth_2d: SlotTable::new(),
             samplers: SlotTable::new(),
             sampler_by_desc: HashMap::new(),
             white_texture: SampledTextureHandle::new(0, SampledTextureType::D2),
@@ -173,6 +176,7 @@ impl BindlessResources {
             default_2d_array_texture: SampledTextureHandle::new(0, SampledTextureType::D2Array),
             default_3d_texture: SampledTextureHandle::new(0, SampledTextureType::D3),
             default_cube_texture: SampledTextureHandle::new(0, SampledTextureType::Cube),
+            default_depth_texture: ShadowmapTextureHandle::new(0),
             default_sampler: SamplerHandle::new(0),
             bind_group_layout: device.create_bind_group_layout(&Self::BGLD_BINDLESS),
             cached_bind_group: RefCell::new(None),
@@ -270,6 +274,29 @@ impl BindlessResources {
         );
         ret.default_cube_texture = default_cube_texture;
 
+        let depth_placeholder = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Default depth texture"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let depth_placeholder_view = depth_placeholder.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("Default depth texture view"),
+            dimension: Some(wgpu::TextureViewDimension::D2),
+            ..Default::default()
+        });
+        ret.default_depth_texture = ret
+            .register_shadowmap(depth_placeholder_view)
+            .expect("failed to allocate the default bindless depth texture slot");
+
         let default_sampler = ret
             .create_sampler(device, Default::default())
             .expect("failed to allocate the default bindless sampler");
@@ -304,6 +331,7 @@ impl BindlessResources {
     pub fn get_default_bump_texture(&self) -> SampledTextureHandle { self.default_bump_texture }
     pub fn get_default_mrao_texture(&self) -> SampledTextureHandle { self.default_mrao_texture }
     pub fn get_default_sampler(&self) -> SamplerHandle { self.default_sampler }
+    pub fn get_default_depth_texture(&self) -> ShadowmapTextureHandle { self.default_depth_texture }
 
     /// The placeholder registered at slot 0 of `view_type`'s table.
     pub fn get_default_texture(&self, view_type: SampledTextureType) -> SampledTextureHandle {
@@ -315,10 +343,11 @@ impl BindlessResources {
         }
     }
 
-    /// Register a sampled texture view.
+    /// Register a sampled color texture view.
     ///
-    /// The bindless resource manager is only supposed to handle read-only
-    /// resources. Do not pass views belonging to render targets.
+    /// This table is strictly read-only: do not pass views belonging to render
+    /// targets, and never pass a depth view. Shadow maps belong in the separate
+    /// depth table via [`Self::register_depth_texture`].
     pub fn register_sampled_texture(
         &mut self,
         view: wgpu::TextureView,
@@ -370,15 +399,24 @@ impl BindlessResources {
     /// 
     /// If more unfilterable 2D textures are needed, we can convert this enum
     /// to `D2Unfilterable`.
-    pub fn register_shadowmap(&mut self, texture: wgpu::Texture) -> Result<ShadowmapTextureHandle, BindlessError> {
-        assert!(texture.usage().contains(wgpu::TextureUsages::RENDER_ATTACHMENT & wgpu::TextureUsages::TEXTURE_BINDING));
-        assert!(texture.format().has_depth_aspect());
+    pub fn register_shadowmap(
+        &mut self,
+        view: wgpu::TextureView,
+    ) -> Result<ShadowmapTextureHandle, BindlessError> {
+        assert!(
+            view.texture().usage().contains(
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+            ),
+            "a shadow map needs RENDER_ATTACHMENT | TEXTURE_BINDING usage"
+        );
+        assert!(view.texture().format().has_depth_aspect());
 
-        todo!()
-    }
-
-    pub fn free_shadowmap(&mut self, handle: ShadowmapTextureHandle) {
-        todo!()
+        let index = self
+            .textures_depth_2d
+            .insert(view)
+            .ok_or(BindlessError::TableFull)?;
+        self.cached_bind_group.replace(None);
+        Ok(ShadowmapTextureHandle::new(index))
     }
 
     pub fn create_sampler(
@@ -426,6 +464,19 @@ impl BindlessResources {
         view.ok_or(BindlessError::NotAllocated)
     }
 
+    /// Resolve a handle from the dedicated depth table.
+    ///
+    /// See [`Self::register_depth_texture`] for the pass-ordering contract that
+    /// makes reading a registered shadow map sound.
+    pub fn shadowmap_texture(
+        &self,
+        handle: ShadowmapTextureHandle,
+    ) -> Result<&wgpu::TextureView, BindlessError> {
+        self.textures_depth_2d
+            .get(handle.index())
+            .ok_or(BindlessError::NotAllocated)
+    }
+
     pub fn sampler(&self, handle: SamplerHandle) -> Result<&wgpu::Sampler, BindlessError> {
         self.samplers.get(handle.index()).ok_or(BindlessError::NotAllocated)
     }
@@ -450,11 +501,18 @@ impl BindlessResources {
 
     pub fn sampler_count(&self) -> usize { self.samplers.len() }
 
+    /// Number of registered depth textures, including the slot-0 placeholder.
+    pub fn depth_texture_count(&self) -> usize { self.textures_depth_2d.len() }
+
     pub fn get_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
         &self.bind_group_layout
     }
 
-    /// Build the bind group for the read-only texture/sampler arrays.
+    /// Build the bind group for the texture and sampler arrays.
+    ///
+    /// The color tables and sampler table are read-only. The depth table
+    /// (binding 4) may contain shadow-map render targets. Callers must keep
+    /// those maps read-only by pass order whenever this bind group is bound.
     ///
     /// Freed slots below the high-water mark are filled with the type-correct
     /// placeholder so there are no "holes" in the binding array, which is not
@@ -489,6 +547,11 @@ impl BindlessResources {
             self.sampled_texture(self.default_cube_texture)
                 .expect("default cube bindless texture disappeared"),
         );
+        let depth_textures = dense_views(
+            &self.textures_depth_2d,
+            self.shadowmap_texture(self.default_depth_texture)
+                .expect("default depth bindless texture disappeared"),
+        );
         let sampler_fallback = self
             .sampler(self.default_sampler)
             .expect("default bindless sampler disappeared");
@@ -513,7 +576,7 @@ impl BindlessResources {
             },
             wgpu::BindGroupEntry {
                 binding: 4,
-                resource: wgpu::BindingResource::TextureViewArray(&[])
+                resource: wgpu::BindingResource::TextureViewArray(&depth_textures),
             },
             wgpu::BindGroupEntry {
                 binding: 5,

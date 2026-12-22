@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::renderer::pipeline::{
-    builtin::{CookTorranceRecipe, DefaultRecipe},
+    builtin::{CookTorranceRecipe, DefaultRecipe, ShadowRecipe},
     key::{PipelineKey, PipelineLayoutKey, RenderPipelineKey},
     rasterizer_pipeline::RasterizerPipeline,
     recipe::PipelineRecipe,
@@ -14,6 +14,7 @@ pub struct SceneBindGroupLayouts<'a> {
     pub camera: &'a wgpu::BindGroupLayout,
     pub lighting: &'a wgpu::BindGroupLayout,
     pub mesh: &'a wgpu::BindGroupLayout,
+    pub shadow_pass: &'a wgpu::BindGroupLayout,
 }
 
 pub struct PipelineLibrary {
@@ -51,11 +52,20 @@ impl PipelineLibrary {
         let mut layouts = HashMap::new();
         layouts.insert(PipelineLayoutKey::Default, default_layout);
 
+        let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Shadow pipeline layout"),
+            bind_group_layouts: &[Some(bgls.shadow_pass), Some(bgls.mesh)],
+            immediate_size: std::mem::size_of::<u32>() as u32,
+        });
+        layouts.insert(PipelineLayoutKey::Shadow, shadow_layout);
+
         let mut recipes: HashMap<PipelineKey, Box<dyn PipelineRecipe>> = HashMap::new();
         let default_recipe: Box<dyn PipelineRecipe> = Box::new(DefaultRecipe);
         let pbr_recipe: Box<dyn PipelineRecipe> = Box::new(CookTorranceRecipe);
         recipes.insert(default_recipe.key(), default_recipe);
         recipes.insert(pbr_recipe.key(), pbr_recipe);
+        let shadow_recipe: Box<dyn PipelineRecipe> = Box::new(ShadowRecipe);
+        recipes.insert(shadow_recipe.key(), shadow_recipe);
 
         let mut library = Self {
             color_format,

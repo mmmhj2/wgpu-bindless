@@ -62,7 +62,7 @@ impl RendererState for DefaultRendererState {
 
                     scene.bind_globals(gpu.device(), gpu.queue(), render_pass);
                     mesh.ensure_pipelines(gpu.device(), scene.pipelines, PipelineKey::Default);
-                    mesh.draw(render_pass);
+                    mesh.draw_with_program(render_pass, PipelineKey::Default);
                 },
             );
         });

@@ -1,16 +1,11 @@
 use crate::renderer::{
-    animation::AnimationManager,
-    drawable::{
+    animation::AnimationManager, drawable::{
         drawable_mesh_traits::DrawableMesh,
         skinned_mesh::AnimatedMesh,
         static_mesh_batch::StaticMeshBatch,
-    },
-    pipeline::{
-        compute_library::{ComputeDispatchBindingSource, ComputePipelineLibrary},
-        key::PipelineKey,
-        library::PipelineLibrary,
-    },
-    resources::mesh_layout::ModelMatrixBindingSource,
+    }, pipeline::{
+        compute_library::{ComputeDispatchBindingSource, ComputePipelineLibrary}, key::{MainPassPipelineKey, PipelineKey}, library::PipelineLibrary,
+    }, resources::mesh_layout::ModelMatrixBindingSource,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -132,11 +127,14 @@ impl DrawList {
         self
     }
 
-    /// Issue draw calls to draw this list.
+    /// Issue main-scene draw calls using `program`.
     ///
-    /// Every drawable binds its own pipeline and per-slot buffers through its
-    /// materialized binding plan, so no manual pipeline selection is needed
-    /// before this call. See [`Self::ensure_pipelines`].
+    /// Every drawable selects the binding plan cached for `program`, binds its
+    /// pipeline, model-matrix group (group 3) and material immediate and then
+    /// records its geometry. See [`Self::ensure_pipelines`].
+    /// 
+    /// This method is used specifically for the main pass. For depth-only pass
+    /// use [`draw_shadow`] instead.
     ///
     /// TODO: no culling of any kind happens before recording: every batch and
     /// every skinned mesh is drawn regardless of visibility. Add CPU frustum
@@ -147,18 +145,41 @@ impl DrawList {
     /// ---
     /// Panics if any draw calls panic. Drawing meshes that are not bound, or
     /// drawing without a binding plan, will panic.
-    pub fn draw(&self, draw_type: DrawableType, rp: &mut wgpu::RenderPass) {
+    pub fn draw_main_pass_with_program(
+        &self,
+        draw_type: DrawableType,
+        rp: &mut wgpu::RenderPass,
+        program: MainPassPipelineKey,
+    ) {
         match draw_type {
             DrawableType::OpaqueStatic => {
                 for m in &self.static_opaque_batch {
-                    m.draw(rp);
+                    m.draw_with_program(rp, program.into());
                 }
             },
             DrawableType::OpaqueSkinned => {
                 for m in &self.skinned_opaque {
-                    m.draw(rp);
+                    m.draw_with_program(rp, program.into());
                 }
             },
+        }
+    }
+
+    /// Record every static and deformable shadow caster with the depth-only
+    /// shadow program.
+    ///
+    /// The caller must have bound the shadow pass uniform (group 1) and set the
+    /// 4-byte shadow index immediate for the current pass; every drawable binds
+    /// its `PipelineKey::Shadow` pipeline, group-0 model matrices and geometry.
+    /// Each drawable needs a `PipelineKey::Shadow` binding plan from
+    /// [`Self::ensure_pipelines`] and its model-matrix bind group from
+    /// [`Self::ensure_bound`].
+    pub fn draw_shadow_pass(&self, rp: &mut wgpu::RenderPass) {
+        for m in &self.static_opaque_batch {
+            m.draw_shadow(rp);
+        }
+        for m in &self.skinned_opaque {
+            m.draw_shadow(rp);
         }
     }
 

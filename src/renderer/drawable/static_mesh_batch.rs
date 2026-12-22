@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use crate::renderer::{
     drawable::{
@@ -40,8 +40,8 @@ pub struct StaticMeshBatch {
     // and future per-frame updates straightforward.
     model_matrix_buffer: wgpu::Buffer,
     model_matrix_bind_group: Option<wgpu::BindGroup>,
-    /// Draw state materialized by `DrawList::ensure_pipelines`.
-    binding_plan: Option<VertexBindingPlan>,
+    /// Draw state per program, materialized by `DrawList::ensure_pipelines`.
+    binding_plans: HashMap<PipelineKey, VertexBindingPlan>,
     instance_count: u32,
 }
 
@@ -91,7 +91,7 @@ impl StaticMeshBatch {
             mesh,
             model_matrix_buffer,
             model_matrix_bind_group: None,
-            binding_plan: None,
+            binding_plans: HashMap::new(),
             instance_count,
         })
     }
@@ -153,16 +153,18 @@ impl DrawableMesh for StaticMeshBatch {
         library: &mut PipelineLibrary,
         program: PipelineKey,
     ) {
-        if self.binding_plan.as_ref().is_some_and(|plan| plan.program == program) {
-            return;
+        if !self.binding_plans.contains_key(&program) {
+            let plan = ensure_binding_plan(self, device, library, program);
+            self.binding_plans.insert(program, plan);
         }
-        let plan = ensure_binding_plan(self, device, library, program);
-        self.binding_plan = Some(plan);
     }
 
-    fn binding_plan(&self) -> &VertexBindingPlan {
-        self.binding_plan.as_ref().expect(
-            "binding plan is not initialized: call `DrawList::ensure_pipelines` before drawing",
-        )
+    fn binding_plan(&self, program: PipelineKey) -> &VertexBindingPlan {
+        self.binding_plans.get(&program).unwrap_or_else(|| {
+            panic!(
+                "binding plan for program {program:?} is not initialized: \
+                 call `DrawList::ensure_pipelines` for this program before drawing"
+            )
+        })
     }
 }

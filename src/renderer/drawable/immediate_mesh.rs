@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::{
     renderer::{
         drawable::{
@@ -48,8 +50,8 @@ pub struct ImmediateMesh {
     slot_buffers  : VertexSlotBuffers,
     material      : PBRMaterial,
     bind_group    : wgpu::BindGroup,
-    /// Draw state materialized by `ensure_pipelines`.
-    binding_plan  : Option<VertexBindingPlan>,
+    /// Draw state per program, materialized by `ensure_pipelines`.
+    binding_plans : HashMap<PipelineKey, VertexBindingPlan>,
 }
 
 impl ImmediateMesh {
@@ -60,7 +62,14 @@ impl ImmediateMesh {
         material: PBRMaterial,
         bind_group: wgpu::BindGroup,
     ) -> Self {
-        Self { vertex_count, streams, slot_buffers, material, bind_group, binding_plan: None }
+        Self {
+            vertex_count,
+            streams,
+            slot_buffers,
+            material,
+            bind_group,
+            binding_plans: HashMap::new(),
+        }
     }
 }
 
@@ -211,17 +220,19 @@ impl DrawableMesh for ImmediateMesh {
         library: &mut PipelineLibrary,
         program: PipelineKey,
     ) {
-        if self.binding_plan.as_ref().is_some_and(|plan| plan.program == program) {
-            return;
+        if !self.binding_plans.contains_key(&program) {
+            let plan = ensure_binding_plan(self, device, library, program);
+            self.binding_plans.insert(program, plan);
         }
-        let plan = ensure_binding_plan(self, device, library, program);
-        self.binding_plan = Some(plan);
     }
 
-    fn binding_plan(&self) -> &VertexBindingPlan {
-        self.binding_plan.as_ref().expect(
-            "binding plan is not initialized: call `ensure_pipelines` before drawing",
-        )
+    fn binding_plan(&self, program: PipelineKey) -> &VertexBindingPlan {
+        self.binding_plans.get(&program).unwrap_or_else(|| {
+            panic!(
+                "binding plan for program {program:?} is not initialized: \
+                 call `ensure_pipelines` before drawing"
+            )
+        })
     }
 }
 

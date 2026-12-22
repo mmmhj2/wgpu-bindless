@@ -95,21 +95,15 @@ pub trait DrawableMesh : Mesh {
     /// Panic
     /// ---
     /// Panics if [`Self::ensure_pipelines`] has not run yet.
-    fn binding_plan(&self) -> &VertexBindingPlan;
+    fn binding_plan(&self, program: PipelineKey) -> &VertexBindingPlan;
 
-    /// Record draw calls into the given render pass.
-    /// 
-    /// The plan carries the pipeline selected for this mesh's vertex streams
-    /// and one buffer binding per pipeline slot, which supersedes the old
-    /// index-based binding. Per-object bind groups and immediates are set up
-    /// here as well.
-    fn draw(&self, rp: &mut wgpu::RenderPass) {
-        let plan = self.binding_plan();
-
-        rp.set_rasterizer_pipeline(&plan.pipeline);
-        rp.set_bind_group(3, Some(self.get_model_matrix_bind_group()), &[]);
-        rp.set_immediates(0, &self.get_material().as_u8_arr());
-
+    /// Bind this drawable's vertex/index buffers and issue its draw call using
+    /// `plan`.
+    ///
+    /// This is the shared tail of scene and shadow draws: everything
+    /// pass-specific (pipeline, model-matrix bind group, immediates) is bound
+    /// by the caller beforehand.
+    fn record_geometry(&self, rp: &mut wgpu::RenderPass, plan: &VertexBindingPlan) {
         for (slot, binding) in plan.slots.iter().enumerate() {
             rp.set_vertex_buffer(slot as u32, binding.slice(..));
         }
@@ -120,6 +114,36 @@ pub trait DrawableMesh : Mesh {
         } else {
             rp.draw(0..self.get_vertex_draw_count(), self.get_instance_range());
         }
+    }
+
+    /// Record a main-pass draw using the requested `program`.
+    ///
+    /// Model matrices live in group 3 and the 12-byte PBR material handles are
+    /// written to the immediate block.
+    fn draw_with_program(&self, rp: &mut wgpu::RenderPass, program: PipelineKey) {
+        let plan = self.binding_plan(program);
+        rp.set_rasterizer_pipeline(&plan.pipeline);
+        rp.set_bind_group(3, Some(self.get_model_matrix_bind_group()), &[]);
+        rp.set_immediates(0, &self.get_material().as_u8_arr());
+        self.record_geometry(rp, plan);
+    }
+
+    /// Record a depth-only shadow draw.
+    ///
+    /// Uses the fixed `PipelineKey::Shadow` plan: model matrices are bound at
+    /// group 1 and no material immediate is written.
+    /// 
+    /// The 4-byte `shadow_index` immediate is set once for the whole pass by
+    /// its recorder.
+    /// 
+    /// The caller must have a `PipelineKey::Shadow` plan from
+    /// [`Self::ensure_pipelines`] and the model-matrix group from
+    /// `DrawList::ensure_bound`.
+    fn draw_shadow(&self, rp: &mut wgpu::RenderPass) {
+        let plan = self.binding_plan(PipelineKey::Shadow);
+        rp.set_rasterizer_pipeline(&plan.pipeline);
+        rp.set_bind_group(1, Some(self.get_model_matrix_bind_group()), &[]);
+        self.record_geometry(rp, plan);
     }
 } 
 
