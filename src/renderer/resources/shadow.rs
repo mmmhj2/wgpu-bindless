@@ -98,6 +98,34 @@ impl ShadowMap {
 /// Produced by [`ShadowManager::update_lights`]. The same value must be handed
 /// to [`crate::renderer::resources::lighting::LightingManager::upload_lights_with_shadows`]
 /// so the light uniform and the shadow uniform agree on indices.
+/// 
+/// # Examples
+/// 
+/// ```
+/// # use nalgebra::{Point3, Vector3, Vector4};
+/// # use rust_renderer::renderer::resources::lighting::Light;
+/// # use rust_renderer::renderer::resources::shadow::*;
+/// fn spot(position: Point3<f32>, direction: Vector3<f32>) -> Light {
+///     Light::spot(
+///         position,
+///         direction,
+///         [1.0, 1.0, 1.0],
+///         1.0,
+///         10.0,
+///         0.1,
+///         0.5,
+///     )
+/// }
+/// 
+/// let lights: Vec<_> = (0..6)
+///     .map(|_| spot(Point3::origin(), Vector3::z()))
+///     .collect();
+/// let assignments = ShadowAssignments::assign(&lights, 0.05);
+/// assert_eq!(assignments.active_count(), MAX_SHADOWED_SPOT_LIGHTS);
+/// assert_eq!(assignments.shadow_index(3), Some(3));
+/// assert_eq!(assignments.shadow_index(4), None);
+/// assert_eq!(assignments.shadow_index(5), None);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
 pub struct ShadowAssignments {
@@ -159,6 +187,64 @@ impl ShadowAssignments {
 ///
 /// Invalid lights still participate in ordinary lighting, they just receive no
 /// shadow slot and therefore no shadow data.
+/// 
+/// # Example
+/// 
+/// ```
+/// # use nalgebra::{Point3, Vector3};
+/// # use rust_renderer::renderer::resources::lighting::*;
+/// # use rust_renderer::renderer::resources::shadow::*;
+/// let mut light = Light::spot(
+///     Point3::origin(),
+///     Vector3::z(),
+///     [1.0, 1.0, 1.0],
+///     1.0,
+///     10.0,
+///     0.1,
+///     0.5,
+/// );
+/// assert!(valid_spot(&light, 0.05));
+/// assert!(valid_spot(&light, 9.99));
+/// assert!(!valid_spot(&light, 10.0));
+/// assert!(!valid_spot(&light, 10.01));
+///
+/// if let LightKindEnum::Spot(spot) = &mut light.light {
+///     spot.cutoff = LightCutoff::default();
+/// }
+/// assert!(!valid_spot(&light, 0.05));
+///
+/// for invalid in [
+///     Light::spot(
+///         Point3::new(f32::NAN, 0.0, 0.0),
+///         Vector3::z(),
+///         [1.0; 3],
+///         1.0,
+///         10.0,
+///         0.1,
+///         0.5,
+///     ),
+///     Light::spot(
+///         Point3::origin(),
+///         Vector3::new(0.0, 0.0, f32::INFINITY),
+///         [1.0; 3],
+///         1.0,
+///         10.0,
+///         0.1,
+///         0.5,
+///     ),
+///     Light::spot(
+///         Point3::origin(),
+///         Vector3::z(),
+///         [1.0; 3],
+///         1.0,
+///         f32::INFINITY,
+///         0.1,
+///         0.5,
+///     ),
+/// ] {
+///     assert!(!valid_spot(&invalid, 0.05));
+/// }
+/// ```
 pub fn valid_spot(light: &Light, near_plane: f32) -> bool {
     let LightKindEnum::Spot(spot) = &light.light else {
         return false;
@@ -439,7 +525,6 @@ impl ShadowManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::renderer::resources::lighting::LightCutoff;
     use nalgebra::Vector4;
 
     fn spot(position: Point3<f32>, direction: Vector3<f32>) -> Light {
@@ -526,18 +611,6 @@ mod tests {
     }
 
     #[test]
-    fn assignments_cap_the_number_of_shadowed_spots() {
-        let lights: Vec<_> = (0..6)
-            .map(|_| spot(Point3::origin(), Vector3::z()))
-            .collect();
-        let assignments = ShadowAssignments::assign(&lights, 0.05);
-        assert_eq!(assignments.active_count(), MAX_SHADOWED_SPOT_LIGHTS);
-        assert_eq!(assignments.shadow_index(3), Some(3));
-        assert_eq!(assignments.shadow_index(4), None);
-        assert_eq!(assignments.shadow_index(5), None);
-    }
-
-    #[test]
     fn assignments_handle_fewer_than_four_spots() {
         for count in [1usize, 3] {
             let lights: Vec<_> = (0..count)
@@ -596,52 +669,5 @@ mod tests {
         assert!((normal_bias_world(10.0, 1.0, 1024, 1.5) - 2.0 * base).abs() < 1e-6);
         assert!((normal_bias_world(10.0, 0.5, 512, 1.5) - 2.0 * base).abs() < 1e-6);
         assert!((normal_bias_world(10.0, 0.5, 1024, 3.0) - 2.0 * base).abs() < 1e-6);
-    }
-
-    #[test]
-    fn valid_spot_unit_test() {
-        let mut light = spot(Point3::origin(), Vector3::z());
-        if let LightKindEnum::Spot(spot) = &mut light.light {
-            spot.cutoff = LightCutoff::default();
-        }
-        assert!(!valid_spot(&light, 0.05));
-
-        for invalid in [
-            Light::spot(
-                Point3::new(f32::NAN, 0.0, 0.0),
-                Vector3::z(),
-                [1.0; 3],
-                1.0,
-                10.0,
-                0.1,
-                0.5,
-            ),
-            Light::spot(
-                Point3::origin(),
-                Vector3::new(0.0, 0.0, f32::INFINITY),
-                [1.0; 3],
-                1.0,
-                10.0,
-                0.1,
-                0.5,
-            ),
-            Light::spot(
-                Point3::origin(),
-                Vector3::z(),
-                [1.0; 3],
-                1.0,
-                f32::INFINITY,
-                0.1,
-                0.5,
-            ),
-        ] {
-            assert!(!valid_spot(&invalid, 0.05));
-        }
-
-        let light = spot(Point3::origin(), Vector3::z());
-        assert!(valid_spot(&light, 0.05));
-        assert!(valid_spot(&light, 9.99));
-        assert!(!valid_spot(&light, 10.0));
-        assert!(!valid_spot(&light, 10.01));
     }
 }

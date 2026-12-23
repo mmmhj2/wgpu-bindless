@@ -5,9 +5,18 @@
 
 use std::{num::NonZero, path::PathBuf};
 
-use rust_renderer::{app::{DefaultAppHandler, build_event_loop}, asset::asset_types::texture_asset::{
-    Sampler, TexelData, TextureAsset, TextureDimension, TextureFormat,
-}, renderer::window::RendererState};
+use nalgebra::{Point3, Vector3};
+
+use rust_renderer::{
+    app::{build_event_loop, DefaultAppHandler},
+    asset::asset_types::texture_asset::{
+        Sampler, TexelData, TextureAsset, TextureDimension, TextureFormat,
+    },
+    renderer::{
+        resources::{lighting::Light, shadow::ShadowConfig},
+        window::RendererState,
+    },
+};
 
 /// Build a one-frame animation texture from column-major joint matrices.
 ///
@@ -105,3 +114,30 @@ where
     dir
 }
 
+/// Four spot lights arranged around `target`; every one is a valid shadow
+/// caster and must receive one of the four shadow slots.
+pub fn four_spots(target: Point3<f32>) -> Vec<Light> {
+    let offsets = [
+        (Vector3::new(-4.0, 2.4, 4.0), [1.0, 0.5, 0.2]),
+        (Vector3::new(4.0, 2.4, 4.0), [0.2, 0.5, 1.0]),
+        (Vector3::new(-2.8, 4.0, -4.0), [0.3, 1.0, 0.4]),
+        (Vector3::new(2.8, 4.0, -4.0), [1.0, 0.9, 0.6]),
+    ];
+    offsets
+        .into_iter()
+        .map(|(offset, color)| {
+            let position = target + offset;
+            let direction = (target - position).normalize();
+            Light::spot(position, direction, color, 20.0, 20.0, 0.1, 0.45)
+        })
+        .collect()
+}
+
+/// Shadow-map configuration shared by the shadow tests: small maps keep the
+/// depth-only passes cheap while still exercising four distinct slots.
+pub fn shadow_config() -> ShadowConfig {
+    ShadowConfig {
+        map_size: 256,
+        ..Default::default()
+    }
+}
