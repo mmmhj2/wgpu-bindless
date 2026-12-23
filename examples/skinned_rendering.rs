@@ -11,22 +11,16 @@ use std::{path::Path, sync::Arc, time::Instant};
 use nalgebra::{Point3, Vector3};
 
 use rust_renderer::{
-    app::DefaultAppHandler,
-    asset::{
+    app::DefaultAppHandler, asset::{
         asset_loader::AssetLoader,
         asset_store::{ImportJob, ImportManifest, ManifestEntry},
         asset_types::scene_asset::SceneAsset,
         importer::gltf_importer::GltfImporter,
-    },
-    renderer::{
-        drawable::draw_list::{DrawList, DrawableType},
-        orchestrator::{RenderOrchestrator, RendererConfig},
-        pipeline::key::PipelineKey,
-        resources::{
+    }, renderer::{
+        drawable::draw_list::{DrawList, DrawableType}, orchestrator::{RenderOrchestrator, RendererConfig}, pipeline::key::{MainPassPipelineKey, PipelineKey}, resources::{
             camera::{CameraPerspective, CameraPerspectiveBuilder},
             lighting::Light,
-        },
-        window::RendererState,
+        }, window::RendererState,
     },
 };
 use winit::{event_loop::EventLoop, window::Window};
@@ -179,8 +173,8 @@ impl RendererState for State {
                     scene.lighting.upload_lights(gpu.queue(), std::slice::from_ref(&light));
                     scene.bind_globals(gpu.device(), gpu.queue(), render_pass);
 
-                    draw_list.draw(DrawableType::OpaqueStatic, render_pass);
-                    draw_list.draw(DrawableType::OpaqueSkinned, render_pass);
+                    draw_list.draw_main_pass_with_program(DrawableType::OpaqueStatic, render_pass, MainPassPipelineKey::CookTorrancePbr);
+                    draw_list.draw_main_pass_with_program(DrawableType::OpaqueSkinned, render_pass, MainPassPipelineKey::CookTorrancePbr);
                 },
             );
         });

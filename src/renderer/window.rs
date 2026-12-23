@@ -3,9 +3,7 @@ use std::sync::Arc;
 use winit::window::Window;
 
 use crate::renderer::{
-    drawable::{drawable_mesh_traits::DrawableMesh, immediate_mesh::ImmediateMeshBuilder},
-    orchestrator::{RenderOrchestrator, RendererConfig},
-    pipeline::key::PipelineKey,
+    drawable::{drawable_mesh_traits::DrawableMesh, immediate_mesh::ImmediateMeshBuilder}, orchestrator::{RenderOrchestrator, RendererConfig}, pipeline::key::{MainPassPipelineKey, PipelineKey},
 };
 
 pub trait RendererState: Sized + 'static {
@@ -62,7 +60,7 @@ impl RendererState for DefaultRendererState {
 
                     scene.bind_globals(gpu.device(), gpu.queue(), render_pass);
                     mesh.ensure_pipelines(gpu.device(), scene.pipelines, PipelineKey::Default);
-                    mesh.draw_with_program(render_pass, PipelineKey::Default);
+                    mesh.draw_with_program(render_pass, MainPassPipelineKey::Default);
                 },
             );
         });

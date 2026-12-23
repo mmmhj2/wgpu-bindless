@@ -112,7 +112,7 @@ impl RendererState for State {
                     // The quad carries position, color and uv0, matching the
                     // default program's input exactly.
                     mesh.ensure_pipelines(gpu.device(), scene.pipelines, PipelineKey::Default);
-                    mesh.draw(render_pass);
+                    mesh.draw_with_program(render_pass, rust_renderer::renderer::pipeline::key::MainPassPipelineKey::Default);
                 },
             );
         });

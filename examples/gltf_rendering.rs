@@ -8,7 +8,7 @@ use rust_renderer::{
         asset_types::{scene_asset::SceneAsset, texture_asset::TextureAsset},
         importer::{ColorSpace, gltf_importer::GltfImporter},
     }, renderer::{
-        drawable::draw_list::{DrawList, DrawableType}, orchestrator::{RenderOrchestrator, RendererConfig}, pipeline::key::PipelineKey, postfx::{
+        drawable::draw_list::{DrawList, DrawableType}, orchestrator::{RenderOrchestrator, RendererConfig}, pipeline::key::{MainPassPipelineKey, PipelineKey}, postfx::{
             bloom::BloomPass,
             tonemap::AcesTonemapPass
         }, resources::{
@@ -205,7 +205,7 @@ impl RendererState for State {
                         std::slice::from_ref(&light)
                     );
                     scene.bind_globals(gpu.device(), gpu.queue(), render_pass);
-                    self.draw_list.draw(DrawableType::OpaqueStatic, render_pass);
+                    self.draw_list.draw_main_pass_with_program(DrawableType::OpaqueStatic, render_pass, MainPassPipelineKey::CookTorrancePbr);
 
                     skybox.draw_skybox(scene.pipelines, render_pass);
                 },

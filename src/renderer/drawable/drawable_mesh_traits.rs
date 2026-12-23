@@ -2,14 +2,8 @@ use std::ops::Range;
 
 use crate::renderer::{
     pipeline::{
-        key::PipelineKey,
-        library::PipelineLibrary,
-        pbr_material::PBRMaterial,
-        rasterizer_pipeline::UseRasterizerPipeline,
-        vertex_streams::{build_binding_slots, VertexBindingPlan, VertexStreamsDescriptor},
-    },
-    resources::mesh_layout::ModelMatrixBindingSource,
-    upload::buffer::upload_buffer,
+        key::{MainPassPipelineKey, PipelineKey}, library::PipelineLibrary, pbr_material::PBRMaterial, rasterizer_pipeline::UseRasterizerPipeline, vertex_streams::{VertexBindingPlan, VertexStreamsDescriptor, build_binding_slots},
+    }, resources::mesh_layout::ModelMatrixBindingSource, upload::buffer::upload_buffer,
 };
 
 /// Read-only geometry view of a drawable.
@@ -120,8 +114,8 @@ pub trait DrawableMesh : Mesh {
     ///
     /// Model matrices live in group 3 and the 12-byte PBR material handles are
     /// written to the immediate block.
-    fn draw_with_program(&self, rp: &mut wgpu::RenderPass, program: PipelineKey) {
-        let plan = self.binding_plan(program);
+    fn draw_with_program(&self, rp: &mut wgpu::RenderPass, program: MainPassPipelineKey) {
+        let plan = self.binding_plan(program.into());
         rp.set_rasterizer_pipeline(&plan.pipeline);
         rp.set_bind_group(3, Some(self.get_model_matrix_bind_group()), &[]);
         rp.set_immediates(0, &self.get_material().as_u8_arr());
