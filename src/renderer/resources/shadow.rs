@@ -4,23 +4,50 @@ use bytemuck::Zeroable;
 use nalgebra::{Matrix4, Point3, Vector3};
 use nalgebra_glm as glm;
 
-use crate::renderer::{
-    resources::{
+use crate::{renderer::resources::{
         bindless::BindlessResources,
         bindless_handles::ShadowmapTextureHandle,
         camera::{CameraPerspective, HasViewProjectionMatrix},
         lighting::{Light, LightKindEnum, MAX_LIGHTS},
-    },
-};
+    }, static_assert};
+
+/// Per-light data shared by its shadow pass and the main scene.
+///
+/// Layout must stay in sync with `ShadowData` in `shadow_depth.wgsl` and in
+/// `bindless_header.wgsl` (consumed by main-pass shaders).
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct ShadowData {
+    /// World -> light clip space matrix.
+    pub light_vp: [[f32; 4]; 4],
+    /// `enabled`, normal bias in texels, `tan(outer_cone)`, depth bias.
+    pub params: [f32; 4],
+    /// Depth-table slot, map size, reserved, reserved.
+    pub info: [u32; 4],
+}
+
+/// The shared `ShadowData[4]` uniform buffer.
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct ShadowUniform {
+    pub lights: [ShadowData; MAX_SHADOWED_SPOT_LIGHTS],
+}
 
 /// Maximum number of spot lights that can cast shadows at the same time.
 pub const MAX_SHADOWED_SPOT_LIGHTS: usize = 4;
 /// Format of every shadow map.
-pub const SHADOW_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub const DEFAULT_SHADOW_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Size of one [`ShadowData`] in bytes.
-pub const SHADOW_DATA_SIZE: usize = 96;
+pub const SHADOW_DATA_SIZE: usize = std::mem::size_of::<ShadowData>();
 /// Size of the complete [`ShadowUniform`] in bytes.
-pub const SHADOW_UNIFORM_SIZE: usize = SHADOW_DATA_SIZE * MAX_SHADOWED_SPOT_LIGHTS;
+pub const SHADOW_UNIFORM_SIZE: usize = std::mem::size_of::<ShadowUniform>();
+
+static_assert!(SHADOW_UNIFORM_SIZE == SHADOW_DATA_SIZE * MAX_SHADOWED_SPOT_LIGHTS);
+
+// Matches expected shader layout.
+static_assert!(std::mem::offset_of!(ShadowData, light_vp) == 0);
+static_assert!(std::mem::offset_of!(ShadowData, params) == 64);
+static_assert!(std::mem::offset_of!(ShadowData, info) == 80);
 
 /// Shadow-map subsystem configuration. `None` (the default) allocates no
 /// shadow maps at all.
@@ -48,30 +75,7 @@ impl Default for ShadowConfig {
     }
 }
 
-/// Per-light data shared by its shadow pass and the main scene.
-///
-/// Layout must stay in sync with `ShadowData` in the shadow shader (and, once
-/// shadow sampling is added, in the Cook-Torrance shader). Every size and
-/// offset is covered by the unit tests below.
-#[repr(C, align(16))]
-#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct ShadowData {
-    /// World -> light clip space matrix.
-    pub light_vp: [[f32; 4]; 4],
-    /// `enabled`, normal bias in texels, `tan(outer_cone)`, depth bias.
-    pub params: [f32; 4],
-    /// Depth-table slot, map size, reserved, reserved.
-    pub info: [u32; 4],
-}
-
-/// The shared `ShadowData[4]` uniform buffer.
-#[repr(C, align(16))]
-#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct ShadowUniform {
-    pub lights: [ShadowData; MAX_SHADOWED_SPOT_LIGHTS],
-}
-
-/// One `Depth32Float` shadow map.
+/// One shadow map.
 pub struct ShadowMap {
     depth_texture: wgpu::Texture,
     depth_view: wgpu::TextureView,
@@ -169,13 +173,22 @@ pub fn valid_spot(light: &Light, near_plane: f32) -> bool {
         && c.range.is_finite()
         && c.inner_cone.is_finite()
         && c.outer_cone.is_finite();
-    finite
-        && spot.direction.norm() > 1e-6
-        && c.range > near_plane
-        && c.inner_cone >= 0.0
+    if !finite {
+        log::debug!("Spot light {:?} is rejected due to infinite parameter.", light);
+        return false;
+    }
+
+    let cone = c.inner_cone >= 0.0
         && c.inner_cone <= c.outer_cone
         && c.outer_cone > 0.0
-        && c.outer_cone < std::f32::consts::FRAC_PI_2
+        && c.outer_cone < std::f32::consts::FRAC_PI_2;
+    if !cone {
+        log::debug!("Spot light {:?} is rejected due to invalid light cone.", light);
+        return false;
+    }
+    
+    spot.direction.norm() > 1e-6
+        && c.range > near_plane
 }
 
 /// View-projection matrix of a spot light, already converted to WGPU NDC.
@@ -228,21 +241,27 @@ pub struct ShadowManager {
     uniform_buffer: wgpu::Buffer,
     pass_bind_group_layout: wgpu::BindGroupLayout,
     pass_bind_group: wgpu::BindGroup,
-    enabled: bool,
     config: Option<ShadowConfig>,
 }
 
 impl ShadowManager {
-    const BGL_SHADOW_PASS: [wgpu::BindGroupLayoutEntry; 1] = [wgpu::BindGroupLayoutEntry {
-        binding: 0,
-        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
-            has_dynamic_offset: false,
-            min_binding_size: NonZero::new(SHADOW_UNIFORM_SIZE as u64),
-        },
-        count: None,
-    }];
+    /// Shadow map bindings.
+    /// 
+    /// Occupies the zeroth bind group. This bind group will not be mutated
+    /// when rendering to the shadow map, and therefore precedes other bind
+    /// groups.
+    const BGL_SHADOW_PASS: [wgpu::BindGroupLayoutEntry; 1] = [
+        wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: NonZero::new(SHADOW_UNIFORM_SIZE as u64),
+            },
+            count: None,
+        }
+    ];
 
     const BGLD_SHADOW_PASS: wgpu::BindGroupLayoutDescriptor<'static> =
         wgpu::BindGroupLayoutDescriptor {
@@ -303,7 +322,6 @@ impl ShadowManager {
             }],
         });
 
-        let enabled = config.is_some();
         let mut maps = Vec::new();
         if let Some(config) = &config {
             for shadow_index in 0..MAX_SHADOWED_SPOT_LIGHTS {
@@ -317,7 +335,7 @@ impl ShadowManager {
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
-                    format: SHADOW_DEPTH_FORMAT,
+                    format: DEFAULT_SHADOW_DEPTH_FORMAT,
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
@@ -343,20 +361,19 @@ impl ShadowManager {
             uniform_buffer,
             pass_bind_group_layout,
             pass_bind_group,
-            enabled,
             config,
         }
     }
 
     /// Whether shadow maps were allocated.
-    pub fn is_enabled(&self) -> bool { self.enabled }
+    pub fn is_enabled(&self) -> bool { self.config.is_some() }
 
     /// The configuration the manager was created with.
     pub fn config(&self) -> Option<&ShadowConfig> { self.config.as_ref() }
 
     /// Recompute the shadow assignments and rewrite the whole uniform buffer.
     ///
-    /// The whole buffer is always written; unused or invalid slots are zero so
+    /// The whole buffer is always written. Unused or invalid slots are zero so
     /// stale matrices or handles cannot leak from a previous frame. Returns the
     /// assignment token to pass to the shadow passes and to
     /// [`crate::renderer::resources::lighting::LightingManager::upload_lights_with_shadows`].
@@ -392,12 +409,12 @@ impl ShadowManager {
         assignments
     }
 
-    /// Group-1 layout of the depth-only shadow pass (the shared shadow UBO).
+    /// Group-0 layout of the depth-only shadow pass (the shared shadow UBO).
     pub fn pass_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
         &self.pass_bind_group_layout
     }
 
-    /// Group-1 bind group of the depth-only shadow pass.
+    /// Group-0 bind group of the depth-only shadow pass.
     pub fn pass_bind_group(&self) -> &wgpu::BindGroup { &self.pass_bind_group }
 
     /// The shared shadow UBO, also referenced by the scene's lighting group.
@@ -413,8 +430,10 @@ impl ShadowManager {
         self.maps.get(shadow_index)
     }
 
-    /// Number of allocated shadow maps: 4 when enabled, otherwise 0.
-    pub fn map_count(&self) -> usize { self.maps.len() }
+    /// Number of allocated shadow maps.
+    pub fn map_count(&self) -> Option<NonZero<usize>> {
+        self.maps.len().try_into().ok()
+    }
 }
 
 #[cfg(test)]
@@ -438,16 +457,6 @@ mod tests {
     fn ndc(light_vp: &Matrix4<f32>, point: Point3<f32>) -> Vector3<f32> {
         let clip = light_vp * Vector4::new(point.x, point.y, point.z, 1.0);
         clip.xyz() / clip.w
-    }
-
-    #[test]
-    fn shadow_data_layout_matches_wgsl() {
-        assert_eq!(std::mem::size_of::<ShadowData>(), SHADOW_DATA_SIZE);
-        assert_eq!(std::mem::size_of::<ShadowUniform>(), SHADOW_UNIFORM_SIZE);
-        assert_eq!(SHADOW_UNIFORM_SIZE, 384);
-        assert_eq!(std::mem::offset_of!(ShadowData, light_vp), 0);
-        assert_eq!(std::mem::offset_of!(ShadowData, params), 64);
-        assert_eq!(std::mem::offset_of!(ShadowData, info), 80);
     }
 
     #[test]
@@ -590,11 +599,49 @@ mod tests {
     }
 
     #[test]
-    fn spot_with_missing_cutoff_is_rejected() {
+    fn valid_spot_unit_test() {
         let mut light = spot(Point3::origin(), Vector3::z());
         if let LightKindEnum::Spot(spot) = &mut light.light {
             spot.cutoff = LightCutoff::default();
         }
         assert!(!valid_spot(&light, 0.05));
+
+        for invalid in [
+            Light::spot(
+                Point3::new(f32::NAN, 0.0, 0.0),
+                Vector3::z(),
+                [1.0; 3],
+                1.0,
+                10.0,
+                0.1,
+                0.5,
+            ),
+            Light::spot(
+                Point3::origin(),
+                Vector3::new(0.0, 0.0, f32::INFINITY),
+                [1.0; 3],
+                1.0,
+                10.0,
+                0.1,
+                0.5,
+            ),
+            Light::spot(
+                Point3::origin(),
+                Vector3::z(),
+                [1.0; 3],
+                1.0,
+                f32::INFINITY,
+                0.1,
+                0.5,
+            ),
+        ] {
+            assert!(!valid_spot(&invalid, 0.05));
+        }
+
+        let light = spot(Point3::origin(), Vector3::z());
+        assert!(valid_spot(&light, 0.05));
+        assert!(valid_spot(&light, 9.99));
+        assert!(!valid_spot(&light, 10.0));
+        assert!(!valid_spot(&light, 10.01));
     }
 }

@@ -125,18 +125,18 @@ pub trait DrawableMesh : Mesh {
     /// Record a depth-only shadow draw.
     ///
     /// Uses the fixed `PipelineKey::Shadow` plan: model matrices are bound at
-    /// group 1 and no material immediate is written.
-    /// 
-    /// The 4-byte `shadow_index` immediate is set once for the whole pass by
-    /// its recorder.
+    /// group 1 and no material immediate is written. The pass-level 4-byte
+    /// `shadow_index` immediate is written after the pipeline has been bound,
+    /// because wgpu requires a pipeline to be set before `set_immediates`.
     /// 
     /// The caller must have a `PipelineKey::Shadow` plan from
     /// [`Self::ensure_pipelines`] and the model-matrix group from
     /// `DrawList::ensure_bound`.
-    fn draw_shadow(&self, rp: &mut wgpu::RenderPass) {
+    fn draw_shadow(&self, rp: &mut wgpu::RenderPass, shadow_index: u32) {
         let plan = self.binding_plan(PipelineKey::Shadow);
         rp.set_rasterizer_pipeline(&plan.pipeline);
         rp.set_bind_group(1, Some(self.get_model_matrix_bind_group()), &[]);
+        rp.set_immediates(0, bytemuck::bytes_of(&shadow_index));
         self.record_geometry(rp, plan);
     }
 } 

@@ -50,7 +50,7 @@ mod test {
 
         let shadow = ShadowManager::new(device, &mut bindless, Some(small_config()));
         assert!(shadow.is_enabled());
-        assert_eq!(shadow.map_count(), 4);
+        assert_eq!(shadow.map_count().unwrap().get(), 4);
         assert_eq!(bindless.depth_texture_count(), 5);
         assert_eq!(
             bindless.sampled_texture_count_of(
@@ -85,7 +85,7 @@ mod test {
         let mut bindless2 = BindlessResources::new(device, queue);
         let disabled = ShadowManager::new(device, &mut bindless2, None);
         assert!(!disabled.is_enabled());
-        assert_eq!(disabled.map_count(), 0);
+        assert!(disabled.map_count().is_none());
         assert_eq!(bindless2.depth_texture_count(), 1);
     }
 

@@ -134,7 +134,7 @@ impl DrawList {
     /// records its geometry. See [`Self::ensure_pipelines`].
     /// 
     /// This method is used specifically for the main pass. For depth-only pass
-    /// use [`draw_shadow`] instead.
+    /// use [`Self::draw_shadow_pass`] instead.
     ///
     /// TODO: no culling of any kind happens before recording: every batch and
     /// every skinned mesh is drawn regardless of visibility. Add CPU frustum
@@ -168,18 +168,20 @@ impl DrawList {
     /// Record every static and deformable shadow caster with the depth-only
     /// shadow program.
     ///
-    /// The caller must have bound the shadow pass uniform (group 1) and set the
-    /// 4-byte shadow index immediate for the current pass; every drawable binds
-    /// its `PipelineKey::Shadow` pipeline, group-0 model matrices and geometry.
+    /// The caller must have bound the shadow-pass uniform to group 0; the
+    /// `shadow_index` identifies the `ShadowData` slot of this pass and is
+    /// written as the 4-byte immediate after each drawable binds its pipeline.
+    /// Every drawable binds its `PipelineKey::Shadow` pipeline, group-1 model
+    /// matrices and geometry.
     /// Each drawable needs a `PipelineKey::Shadow` binding plan from
     /// [`Self::ensure_pipelines`] and its model-matrix bind group from
     /// [`Self::ensure_bound`].
-    pub fn draw_shadow_pass(&self, rp: &mut wgpu::RenderPass) {
+    pub fn draw_shadow_pass(&self, rp: &mut wgpu::RenderPass, shadow_index: u32) {
         for m in &self.static_opaque_batch {
-            m.draw_shadow(rp);
+            m.draw_shadow(rp, shadow_index);
         }
         for m in &self.skinned_opaque {
-            m.draw_shadow(rp);
+            m.draw_shadow(rp, shadow_index);
         }
     }
 

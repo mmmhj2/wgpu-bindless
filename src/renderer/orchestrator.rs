@@ -444,8 +444,7 @@ impl<'a> Frame<'a> {
 
             render_pass.set_bind_group(0, shadow.pass_bind_group(), &[]);
             let shadow_index = shadow_index as u32;
-            render_pass.set_immediates(0, bytemuck::bytes_of(&shadow_index));
-            draw_list.draw_shadow_pass(&mut render_pass);
+            draw_list.draw_shadow_pass(&mut render_pass, shadow_index);
         }
 
         assignments

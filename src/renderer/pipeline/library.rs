@@ -64,7 +64,7 @@ impl PipelineLibrary {
         let pbr_recipe: Box<dyn PipelineRecipe> = Box::new(CookTorranceRecipe);
         recipes.insert(default_recipe.key(), default_recipe);
         recipes.insert(pbr_recipe.key(), pbr_recipe);
-        let shadow_recipe: Box<dyn PipelineRecipe> = Box::new(ShadowRecipe);
+        let shadow_recipe: Box<dyn PipelineRecipe> = Box::new(ShadowRecipe::default());
         recipes.insert(shadow_recipe.key(), shadow_recipe);
 
         let mut library = Self {

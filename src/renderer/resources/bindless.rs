@@ -347,7 +347,7 @@ impl BindlessResources {
     ///
     /// This table is strictly read-only: do not pass views belonging to render
     /// targets, and never pass a depth view. Shadow maps belong in the separate
-    /// depth table via [`Self::register_depth_texture`].
+    /// depth table via [`Self::register_shadowmap`].
     pub fn register_sampled_texture(
         &mut self,
         view: wgpu::TextureView,
@@ -466,7 +466,7 @@ impl BindlessResources {
 
     /// Resolve a handle from the dedicated depth table.
     ///
-    /// See [`Self::register_depth_texture`] for the pass-ordering contract that
+    /// See [`Self::register_shadowmap`] for the pass-ordering contract that
     /// makes reading a registered shadow map sound.
     pub fn shadowmap_texture(
         &self,

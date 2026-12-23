@@ -118,7 +118,15 @@ impl PipelineRecipe for CookTorranceRecipe {
 }
 
 /// The depth-only shadow pass.
-pub(crate) struct ShadowRecipe;
+pub(crate) struct ShadowRecipe {
+    pub shadowmap_format: wgpu::TextureFormat
+}
+
+impl Default for ShadowRecipe {
+    fn default() -> Self {
+        Self { shadowmap_format: crate::renderer::resources::shadow::DEFAULT_SHADOW_DEPTH_FORMAT }
+    }
+}
 
 impl PipelineRecipe for ShadowRecipe {
     fn key(&self) -> PipelineKey { PipelineKey::Shadow }
@@ -127,13 +135,18 @@ impl PipelineRecipe for ShadowRecipe {
     fn vertex_input(&self) -> VertexInputDescriptor {
         VertexInputDescriptor::EMPTY.with(VertexAttribute::Position, 0)
     }
-
+    
+    /// Create a pipeline from this recipe.
+    /// 
+    /// Depth format is specified by the recipe struct
+    /// [`ShadowRecipe::shadowmap_format`] instead of the argument, and the
+    /// argument `_depth_format` is ignored.
     fn create(
         &self,
         device: &wgpu::Device,
         layout: &wgpu::PipelineLayout,
         _color_format: wgpu::TextureFormat,
-        depth_format: wgpu::TextureFormat,
+        _depth_format: wgpu::TextureFormat,
         vertex_layout: &[wgpu::VertexBufferLayout<'_>],
     ) -> RasterizerPipeline {
         let shader_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -154,7 +167,7 @@ impl PipelineRecipe for ShadowRecipe {
             targets: &[],
         })
         .set_depth_stencil_state(wgpu::DepthStencilState {
-            format: depth_format,
+            format: self.shadowmap_format,
             depth_write_enabled: Some(true),
             depth_compare: Some(wgpu::CompareFunction::LessEqual),
             stencil: Default::default(),

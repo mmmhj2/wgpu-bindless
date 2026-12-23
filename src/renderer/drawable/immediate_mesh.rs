@@ -86,6 +86,15 @@ impl ImmediateMeshBuilder {
                 None
             ).expect("Failed to create material for immediate mesh")
         };
+        Self::new_with_material(material)
+    }
+
+    /// Create a builder from a material that was prepared elsewhere.
+    ///
+    /// Unlike [`Self::new`] this does not need mutable access to the bindless
+    /// tables, which lets setup code build a mesh while only holding shared
+    /// references to the renderer resources.
+    pub fn new_with_material(material: PBRMaterial) -> Self {
         Self {
             position: Vec::new(),
             color: Vec::new(),
