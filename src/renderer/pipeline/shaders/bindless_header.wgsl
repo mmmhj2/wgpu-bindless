@@ -13,7 +13,7 @@ struct GpuLight {
     position_range  : vec4<f32>,
     // xyz = world direction, a = reserved
     direction       : vec4<f32>,
-    // x = cos(inner cone), y = cos(outer cone), zw = reserved for shadow parameters
+    // x = cos(inner cone), y = cos(outer cone), z = shadow index (0..3) or -1, w = 0
     cones           : vec4<f32>
 };
 
@@ -24,6 +24,17 @@ struct Lighting {
 };
 @group(2) @binding(0)
 var<uniform> lighting: Lighting;
+
+struct ShadowData {
+    // World -> light clip-space matrix of this shadow slot.
+    light_vp: mat4x4<f32>,
+    // x = enabled, y = normal bias in texels, z = tan(outer cone), w = depth bias
+    params: vec4<f32>,
+    // x = depth-table slot, y = map size, zw = reserved
+    info: vec4<u32>
+};
+@group(2) @binding(1)
+var<uniform> shadow_data: array<ShadowData, 4>;
 
 @group(3) @binding(0)
 var<storage, read> model_matrices: array<mat4x4<f32>>;

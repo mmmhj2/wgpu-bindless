@@ -17,6 +17,64 @@ const EPSILON: f32 = 0.0001;
 const LIGHT_DIRECTIONAL: f32 = 0.0;
 const LIGHT_SPOT: f32 = 2.0;
 
+const MAX_SHADOWED_SPOTS: u32 = 4u;
+const MAX_DEPTH_TEXTURE_SLOTS: u32 = 64u;
+
+/// Visibility of a receiver for one spot light, sampled from the dedicated
+/// bindless depth table with a software 3x3 PCF.
+///
+/// `textureLoad` returns the stored depth as `f32`; no sampler, comparison
+/// sampler or hardware filtering is involved. The whole comparison happens in
+/// light clip space, after a distance-scaled normal offset.
+fn shadow_visibility(
+    world_position: vec3<f32>,
+    world_normal: vec3<f32>,
+    light_position: vec3<f32>,
+    shadow_index: f32
+) -> f32 {
+    // `cones.z` stores the shadow slot, or -1 for unshadowed lights.
+    if (shadow_index < 0.0 || shadow_index >= f32(MAX_SHADOWED_SPOTS)) {
+        return 1.0;
+    }
+    let shadow = shadow_data[u32(shadow_index)];
+    if (shadow.params.x < 0.5) {
+        return 1.0;
+    }
+    let map_size = shadow.info.y;
+    if (map_size == 0u) {
+        return 1.0;
+    }
+
+    // Perspective shadow texel size grows with the receiver's distance from
+    // the light and with tan(outer cone). Mirrors `normal_bias_world` on CPU.
+    let light_distance = length(world_position - light_position);
+    let normal_bias = shadow.params.y * 2.0 * light_distance * shadow.params.z / f32(map_size);
+    let biased_world = world_position + world_normal * normal_bias;
+
+    let clip = shadow.light_vp * vec4<f32>(biased_world, 1.0);
+    if (clip.w <= 0.0) {
+        return 1.0;
+    }
+    let ndc = clip.xyz / clip.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z < 0.0 || ndc.z > 1.0) {
+        return 1.0;
+    }
+
+    let slot = min(shadow.info.x, MAX_DEPTH_TEXTURE_SLOTS - 1u);
+    let texel = vec2<i32>(uv * f32(map_size));
+    let max_coord = vec2<i32>(i32(map_size) - 1);
+    var visibility = 0.0;
+    for (var dy = -1; dy <= 1; dy = dy + 1) {
+        for (var dx = -1; dx <= 1; dx = dx + 1) {
+            let coord = clamp(texel + vec2<i32>(dx, dy), vec2<i32>(0), max_coord);
+            let stored = textureLoad(bindless_texture_depth[slot], coord, 0);
+            visibility += select(0.0, 1.0, ndc.z <= stored);
+        }
+    }
+    return visibility / 9.0;
+}
+
 /// Smoothly fade a point/spot light out towards its range boundary.
 /// A non-positive range disables the window entirely.
 fn range_window(distance: f32, range: f32) -> f32 {
@@ -142,6 +200,14 @@ fn fs_main(in: PBRVertexOutput) -> @location(0) vec4<f32> {
                 let light_dir = normalize((camera.view_matrix * vec4<f32>(light.direction.xyz, 0.0)).xyz);
                 let cos_theta = dot(-L, light_dir);
                 attenuation = attenuation * spot_attenuation(cos_theta, light.cones.x, light.cones.y);
+
+                let world_normal = normalize(TBN * tangent_normal);
+                attenuation = attenuation * shadow_visibility(
+                    in.world_position,
+                    world_normal,
+                    light.position_range.xyz,
+                    light.cones.z
+                );
             }
         }
 
